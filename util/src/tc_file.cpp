@@ -98,8 +98,8 @@ bool TC_File::isFileExist(const string &sFullFileName, mode_t iFileType)
 
 bool TC_File::isFileExistEx(const string &sFullFileName, mode_t iFileType)
 {
-    struct stat f_stat;
-	if (stat(sFullFileName.c_str(), &f_stat) == -1)
+    TC_Port::stat_t f_stat;
+	if (TC_Port::stat(sFullFileName.c_str(), &f_stat) == -1)
     {
         return false;
     }

@@ -126,6 +126,10 @@ TEST_F(UtilFileTest, unicodeUtf8PathSupportsFileLifecycleAndMmap)
 #if TARGET_PLATFORM_WINDOWS
 TEST_F(UtilFileTest, unicodeChineseDirectoryLifecycle)
 {
+	string file = "D:\\玻片目录\\DT4PH052701.svs";
+	bool fileExists = TC_File::isFileExist(file, S_IFREG);
+	ASSERT_TRUE(fileExists);
+
     const string root        = u8"中文目录";
     const string nested      = root + FILE_SEP + u8"子目录";
     const string deepNested  = nested + FILE_SEP + u8"更深的目录";
