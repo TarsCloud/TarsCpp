@@ -127,6 +127,7 @@ int HelloImp::testDyeing(const std::string & strIn,std::string &strOut, CurrentP
 	TLOG_DEBUG(strOut << "2, debug log" << endl);
 	FDLOG("test") << strOut << "2, day log" << endl;
 
+    // _helloPrx->tars_open_trace(true)->async_testClose
 	return _helloPrx->testDyeingTrans();
 }
 
