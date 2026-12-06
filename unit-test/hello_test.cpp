@@ -960,28 +960,32 @@ void HelloTest::transAllocCommunicator(function<void(Communicator *)> func)
 //	LOG_CONSOLE_DEBUG << "succ" << endl;
 }
 
+static void runCommunicators(const function<void(Communicator *)> &func,
+                             Communicator *server, Communicator *global)
+{
+    auto allocated = std::make_shared<Communicator>();
+    auto invoke = [&](Communicator *comm) {
+        try {
+            func(comm);
+        } catch (const std::exception &e) {
+            ADD_FAILURE() << e.what();
+        } catch (...) {
+            ADD_FAILURE() << "Unexpected exception in communicator worker";
+        }
+    };
+    std::thread a(invoke, allocated.get());
+    std::thread b(invoke, server);
+    std::thread c(invoke, global);
+    a.join();
+    b.join();
+    c.join();
+}
+
 void HelloTest::transComplexCommunicator(function<void(Communicator *)> func, Communicator *comm)
 {
-	forEach([&](Communicator *c){
-		shared_ptr<Communicator> allocComm = std::make_shared<Communicator>();
-
-		std::thread thAlloc1([&](){
-			func(allocComm.get());
-		});
-
-		std::thread thServer1([&](){
-			func(c);
-		});
-
-		std::thread thGlobal1([&](){
-			func(c);
-		});
-
-		thAlloc1.join();
-		thServer1.join();
-		thGlobal1.join();
-	});
-//	LOG_CONSOLE_DEBUG << "succ" << endl;
+    forEach([&](Communicator *server) {
+        runCommunicators(func, server, comm);
+    });
 }
 
 void HelloTest::transInCoroutineGlobalCommunicator(function<void(Communicator *)> func, Communicator *comm)
@@ -1013,27 +1017,9 @@ void HelloTest::transInCoroutineAllocCommunicator(function<void(Communicator *)>
 
 void HelloTest::transInCoroutineComplexCommunicator(function<void(Communicator *)> func, Communicator *comm)
 {
-	forEachInCoroutine([&](Communicator *c)
-					   {
-						  	{
-								shared_ptr<Communicator> allocComm = std::make_shared<Communicator>();
-
-								std::thread thAlloc1([&]()
-														{ func(allocComm.get()); });
-
-								std::thread thServer1([&]()
-														{ func(c); });
-
-								std::thread thGlobal1([&]()
-														{ func(c); });
-
-								thAlloc1.join();
-								thServer1.join();
-								thGlobal1.join();
-						  	}
-
-					   });
-	//	LOG_CONSOLE_DEBUG << "succ" << endl;
+    forEachInCoroutine([&](Communicator *server) {
+        runCommunicators(func, server, comm);
+    });
 }
 
 shared_ptr<Communicator> HelloTest::getCommunicator()
