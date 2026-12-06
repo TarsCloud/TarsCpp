@@ -670,3 +670,40 @@ TEST_F(UtilNetworkBufferTest, repeatedSingleAndMultiBlockTransitions)
 		ASSERT_EQ(0u, in.listSize());
 	}
 }
+
+TEST_F(UtilNetworkBufferTest, advanceAcrossBlockBoundaries)
+{
+    TC_NetWorkBuffer buf(nullptr);
+    for (const string part : {"abc", "d", "efgh", "ij"})
+        buf.addBuffer(make_shared<TC_NetWorkBuffer::Buffer>(part.data(), part.size()));
+    const string data = "abcdefghij";
+    for (size_t start = 0; start <= data.size(); ++start)
+    {
+        for (size_t step = 0; step <= data.size()+1; ++step)
+        {
+            auto pos = buf.begin() + start;
+            pos += step;
+            if (start + step >= data.size())
+                EXPECT_TRUE(pos == buf.end());
+            else
+                EXPECT_EQ(data[start + step], *pos);
+        }
+    }
+    auto pos = buf.end();
+    pos += static_cast<size_t>(-3);
+    EXPECT_EQ('h', *pos);
+}
+
+TEST_F(UtilNetworkBufferTest, copyAndAssignBinaryQueues)
+{
+    TC_NetWorkBuffer src(nullptr);
+    src.addBuffer("abc");
+    TC_NetWorkBuffer copy(src);
+    TC_NetWorkBuffer assigned(nullptr);
+    assigned = src;
+    src.clearBuffers();
+    EXPECT_EQ("abc", copy.getBuffersString());
+    EXPECT_EQ("abc", assigned.getBuffersString());
+    copy.clearBuffers();
+    EXPECT_EQ("abc", assigned.getBuffersString());
+}

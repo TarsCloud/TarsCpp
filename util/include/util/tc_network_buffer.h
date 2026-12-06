@@ -378,7 +378,27 @@ public:
 
 		buffer_iterator operator += (size_t n)
 		{
-			parseOffset(_offset + n);
+			// Preserve offset arithmetic for out-of-range and wrapped negative steps.
+			if (n > _buffer->_length - _offset)
+			{
+				parseOffset(_offset + n);
+				return *this;
+			}
+			// Walk forward from the current block instead of rescanning the list.
+			while (n && _offset < _buffer->_length)
+			{
+				size_t left = current()->length() - _pos;
+				if (n < left)
+				{
+					_pos += n;
+					_offset += n;
+					break;
+				}
+				_pos += left - 1;
+				_offset += left - 1;
+				n -= left;
+				++(*this);
+			}
 			return *this;
 		}
 
@@ -1008,6 +1028,36 @@ protected:
 	 * 缺省的buffer, 作为第一个buff, 这样保证第一个buff不会被释放, 从而能复用空间, 避免经常性的new空间
 	 */
 	std::shared_ptr<Buffer> 	_defaultBuff;
+
+private:
+	friend class TC_HttpRequest;
+
+	// Protocol state is optional. Keep its definition and allocation in tc_http.cpp.
+	struct HttpProgress;
+	static void destroyHttpProgress(HttpProgress *state);
+	void resetHttpProgress();
+
+	struct HttpDeleter
+	{
+		void operator()(HttpProgress *state) const { destroyHttpProgress(state); }
+	};
+
+	// A copy shares the original buffer blocks as before, but starts with an
+	// empty parser cache. Never share mutable offsets between two queues.
+	struct HttpCache
+	{
+		std::unique_ptr<HttpProgress, HttpDeleter> state;
+		HttpCache() = default;
+		HttpCache(const HttpCache &) {}
+		HttpCache &operator=(const HttpCache &other)
+		{
+			if (this != &other) state.reset();
+			return *this;
+		}
+	};
+	HttpCache _http;
+	buffer_iterator httpCursor(size_t offset) const;
+	static void appendHttpBytes(std::string &out, buffer_iterator &cursor, size_t length);
 
 };
 

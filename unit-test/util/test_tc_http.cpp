@@ -972,3 +972,346 @@ TEST_F(UtilHttpTest, oneByteBlocksAndRepeatedChecks)
     buf.addBuffer("GET / HTTP/1.1\r\n\r\n");
     EXPECT_TRUE(TC_HttpRequest::checkRequest(buf));
 }
+
+TEST_F(UtilHttpTest, chunkedAcrossEveryBoundary)
+{
+    const string header = "POST / HTTP/1.1\r\nTransfer-Encoding: chunked\r\n\r\n";
+    const string wire = header + "A;key=value\r\n" + string("ab\0cd\r\nef!", 10)
+                      + "\r\n1\r\nx\r\n0\r\n\r\n";
+    TC_NetWorkBuffer bytes(nullptr);
+    for (size_t n = 1; n <= wire.size(); ++n)
+    {
+        bytes.addBuffer(make_shared<TC_NetWorkBuffer::Buffer>(&wire[n-1], 1));
+        const bool complete = n >= wire.size() - 2;
+        ASSERT_EQ(complete, TC_HttpRequest::checkRequest(wire.data(), n)) << n;
+        ASSERT_EQ(complete, TC_HttpRequest::checkRequest(bytes)) << n;
+        ASSERT_EQ(1u, bytes.getBufferPointer().second);
+    }
+    EXPECT_EQ(wire, bytes.getBuffersString());
+    for (size_t split = 1; split < wire.size(); ++split)
+    {
+        TC_NetWorkBuffer buf(nullptr);
+        buf.addBuffer(make_shared<TC_NetWorkBuffer::Buffer>(wire.data(), split));
+        buf.addBuffer(make_shared<TC_NetWorkBuffer::Buffer>(wire.data()+split, wire.size()-split));
+        ASSERT_TRUE(TC_HttpRequest::checkRequest(buf)) << split;
+        ASSERT_EQ(split, buf.getBufferPointer().second);
+    }
+    for (const char *bad : {"ffffffffffffffffffffffff\r\n", "xyz\r\n", "80000000\r\nx"})
+    {
+        const string incomplete = header + bad;
+        EXPECT_FALSE(TC_HttpRequest::checkRequest(incomplete.data(), incomplete.size()));
+    }
+}
+
+TEST_F(UtilHttpTest, incrementalHeaderAndChunkResume)
+{
+    const string head = "POST / HTTP/1.1\r\nX-Test: " + string(512, 'x') +
+                        "\r\nTransfer-Encoding: chunked\r\n\r\n";
+    const string wire = head + "10;ext=1\r\n0123456789abcdef\r\n2\r\nxy\r\n0\r\n\r\n";
+    for (size_t stride : {1u, 3u, 17u, 127u})
+    {
+        TC_NetWorkBuffer buf(nullptr);
+        int context = 42;
+        buf.setContextData(&context);
+        for (size_t pos = 0; pos < wire.size();)
+        {
+            const size_t n = min(stride, wire.size() - pos);
+            buf.addBuffer(make_shared<TC_NetWorkBuffer::Buffer>(wire.data()+pos, n));
+            pos += n;
+            const bool expected = pos >= wire.size()-2;
+            ASSERT_EQ(expected, TC_HttpRequest::checkRequest(buf)) << pos;
+            ASSERT_EQ(expected, TC_HttpRequest::checkRequest(buf));
+            if (pos % 7 == 0) buf.mergeBuffers();
+            EXPECT_EQ(&context, buf.getContextData());
+        }
+        EXPECT_EQ(wire, buf.getBuffersString());
+    }
+}
+
+TEST_F(UtilHttpTest, incrementalResetAfterConsumeAndClear)
+{
+    const string first = "POST / HTTP/1.1\r\nContent-Length: 3\r\n\r\nabc";
+    const string next = "POST / HTTP/1.1\r\nTransfer-Encoding: chunked\r\n\r\n";
+    TC_NetWorkBuffer buf(nullptr);
+    buf.addBuffer(first + next);
+    ASSERT_TRUE(TC_HttpRequest::checkRequest(buf));
+    ASSERT_TRUE(buf.moveHeader(first.size()));
+    ASSERT_FALSE(TC_HttpRequest::checkRequest(buf));
+    buf.addBuffer("3\r\nab");
+    ASSERT_FALSE(TC_HttpRequest::checkRequest(buf));
+    buf.addBuffer("c\r\n0\r\n\r\n");
+    ASSERT_TRUE(TC_HttpRequest::checkRequest(buf));
+    buf.clearBuffers();
+    buf.addBuffer(next + "bad-size\r\n");
+    EXPECT_FALSE(TC_HttpRequest::checkRequest(buf));
+    buf.clearBuffers();
+    buf.addBuffer(first);
+    EXPECT_TRUE(TC_HttpRequest::checkRequest(buf));
+}
+
+TEST_F(UtilHttpTest, incrementalDirectWriteAndRecompute)
+{
+    TC_NetWorkBuffer buf(nullptr);
+    buf.addBuffer("POST / HTTP/1.1\r\nContent-Length: 4\r\n\r\na");
+    ASSERT_FALSE(TC_HttpRequest::checkRequest(buf));
+    auto block = buf.getOrCreateBuffer(3, 32);
+    memcpy(block->free(), "bcd", 3);
+    block->addWriteIdx(3);
+    buf.addLength(3);
+    EXPECT_TRUE(TC_HttpRequest::checkRequest(buf));
+
+    buf.getBuffer()->setBuffer("POST / HTTP/1.1\r\nContent-Length: 9\r\n\r\nx");
+    buf.compute();
+    EXPECT_FALSE(TC_HttpRequest::checkRequest(buf));
+    buf.addBuffer("12345678");
+    EXPECT_TRUE(TC_HttpRequest::checkRequest(buf));
+}
+
+TEST_F(UtilHttpTest, incrementalIndependentBuffers)
+{
+    TC_NetWorkBuffer a(nullptr), b(nullptr);
+    const string head = "POST / HTTP/1.1\r\nTransfer-Encoding: chunked\r\n\r\n";
+    a.addBuffer(head + "1");
+    b.addBuffer(head + "1\r\na\r\n");
+    EXPECT_FALSE(TC_HttpRequest::checkRequest(a));
+    EXPECT_FALSE(TC_HttpRequest::checkRequest(b));
+    a.addBuffer("0\r\n12345678");
+    b.addBuffer("0\r\n");
+    EXPECT_TRUE(TC_HttpRequest::checkRequest(b));
+    EXPECT_FALSE(TC_HttpRequest::checkRequest(a));
+    a.addBuffer("abcdefgh\r\n0\r\n");
+    EXPECT_TRUE(TC_HttpRequest::checkRequest(a));
+}
+
+TEST_F(UtilHttpTest, incrementalResetAfterDirectConsumption)
+{
+    const string first = "GET / HTTP/1.1\r\n\r\n";
+    TC_NetWorkBuffer buf(nullptr);
+    buf.addBuffer(first + "POST / HTTP/1.1\r\nContent-Length: 2\r\n\r\nx");
+    ASSERT_TRUE(TC_HttpRequest::checkRequest(buf));
+    buf.getBuffer()->addReadIdx(first.size());
+    buf.subLength(first.size());
+    EXPECT_FALSE(TC_HttpRequest::checkRequest(buf));
+    buf.addBuffer("y");
+    EXPECT_TRUE(TC_HttpRequest::checkRequest(buf));
+}
+
+TEST_F(UtilHttpTest, incrementalMatchesContiguousAcrossManyChunks)
+{
+    string wire = "POST / HTTP/1.1\r\nTransfer-Encoding: chunked\r\n\r\n";
+    for (int i = 0; i < 64; ++i)
+        wire += "10;name=value\r\n" + string(16, static_cast<char>(i)) + "\r\n";
+    wire += "0\r\n\r\n";
+    TC_NetWorkBuffer buf(nullptr);
+    for (size_t pos = 0; pos < wire.size();)
+    {
+        const size_t n = min(1 + pos % 43, wire.size()-pos);
+        if (pos % 2)
+            buf.addBuffer(wire.data()+pos, n);
+        else
+            buf.addBuffer(make_shared<TC_NetWorkBuffer::Buffer>(wire.data()+pos, n));
+        pos += n;
+        EXPECT_EQ(TC_HttpRequest::checkRequest(wire.data(), pos),
+                  TC_HttpRequest::checkRequest(buf)) << pos;
+    }
+    EXPECT_TRUE(TC_HttpRequest::checkRequest(buf));
+}
+
+TEST_F(UtilHttpTest, decodeNetworkBufferAtEverySplit)
+{
+    const string body("a\0b\r\nc", 6);
+    const string head = "POST /upload?q=1 HTTP/1.1\r\nHost: localhost\r\nCookie: a=1\r\nCookie: b=2\r\n";
+    for (const string &wire : {
+        head + "Content-Length: 6\r\n\r\n" + body,
+        head + "Transfer-Encoding: Chunked\r\n\r\n2;ext=yes\r\n" + body.substr(0,2) +
+            "\r\n4\r\n" + body.substr(2) + "\r\n0\r\n\r\n"})
+    {
+        TC_HttpRequest reference;
+        ASSERT_TRUE(reference.decode(wire));
+        ASSERT_EQ(body, reference.getContent());
+        for (size_t split = 1; split < wire.size(); ++split)
+        {
+            TC_NetWorkBuffer buf(nullptr);
+            TC_HttpRequest request;
+            buf.addBuffer(make_shared<TC_NetWorkBuffer::Buffer>(wire.data(), split));
+            EXPECT_FALSE(request.decode(buf)) << split;
+            buf.addBuffer(make_shared<TC_NetWorkBuffer::Buffer>(wire.data()+split, wire.size()-split));
+            ASSERT_TRUE(TC_HttpRequest::checkRequest(buf));
+            ASSERT_TRUE(request.decode(buf)) << split;
+            EXPECT_EQ(2u, buf.listSize());
+            EXPECT_EQ(wire, buf.getBuffersString());
+            EXPECT_EQ(reference.getHeaders(), request.getHeaders());
+            EXPECT_EQ(reference.getHeadLength(), request.getHeadLength());
+            EXPECT_EQ(reference.getRequestUrl(), request.getRequestUrl());
+            EXPECT_EQ(reference.getRequestParam(), request.getRequestParam());
+            EXPECT_EQ(reference.requestType(), request.requestType());
+            buf.mergeBuffers();
+            ASSERT_TRUE(request.decode(buf));
+            buf.clearBuffers();
+            EXPECT_EQ(body, request.getContent());
+        }
+    }
+}
+
+TEST_F(UtilHttpTest, decodeBoundedChunkIndexAndReuse)
+{
+    const string head = "POST / HTTP/1.1\r\nHost: localhost\r\nTransfer-Encoding: chunked\r\n\r\n";
+    TC_NetWorkBuffer buf(nullptr);
+    TC_HttpRequest request;
+    for (size_t count : {0u, 1u, 1024u, 1025u})
+    {
+        buf.addBuffer(head);
+        for (size_t i = 0; i < count; ++i)
+        {
+            buf.addBuffer(make_shared<TC_NetWorkBuffer::Buffer>("1\r\nx\r\n", 6));
+            ASSERT_FALSE(TC_HttpRequest::checkRequest(buf));
+        }
+        buf.addBuffer("0\r\n");
+        ASSERT_TRUE(TC_HttpRequest::checkRequest(buf));
+        EXPECT_FALSE(request.decode(buf));
+        buf.addBuffer("\r\n");
+        ASSERT_TRUE(request.decode(buf));
+        EXPECT_EQ(string(count, 'x'), request.getContent());
+        EXPECT_EQ(count, request.getContentLength());
+        buf.addBuffer("GET / HTTP/1.1\r\n\r\n");
+        EXPECT_FALSE(request.decode(buf));
+        buf.clearBuffers();
+    }
+}
+
+TEST_F(UtilHttpTest, legacyHttpPacketAndDirectDecodeReuse)
+{
+    TC_NetWorkBuffer buf(nullptr);
+    vector<char> packet(4096, 'x');
+    TC_HttpRequest request;
+    for (const string wire : {"GET /first HTTP/1.1\r\nHost: localhost\r\n\r\n",
+                              "POST /second HTTP/1.1\r\nHost: localhost\r\nContent-Length: 3\r\n\r\nabc"})
+    {
+        buf.addBuffer(wire.substr(0, 12));
+        const auto old = packet;
+        EXPECT_EQ(TC_NetWorkBuffer::PACKET_LESS, TC_NetWorkBuffer::parseHttp(buf, packet));
+        EXPECT_EQ(old, packet);
+        buf.addBuffer(make_shared<TC_NetWorkBuffer::Buffer>(wire.data()+12, wire.size()-12));
+        ASSERT_TRUE(request.decode(buf));
+        EXPECT_EQ(TC_NetWorkBuffer::PACKET_FULL, TC_NetWorkBuffer::parseHttp(buf, packet));
+        EXPECT_TRUE(buf.empty());
+        EXPECT_EQ(wire, string(packet.begin(), packet.end()));
+        TC_HttpRequest other;
+        ASSERT_TRUE(other.decode(packet));
+        EXPECT_EQ(other.getContent(), request.getContent());
+        EXPECT_EQ(other.getHeaders(), request.getHeaders());
+    }
+}
+
+TEST_F(UtilHttpTest, directDecodeAfterConsumeAndIncompleteTerminator)
+{
+    const string head = "POST / HTTP/1.1\r\nHost: localhost\r\nTransfer-Encoding:\tChUnKeD  \r\n\r\n";
+    const string first = head + "1\r\nx\r\n0\r\n\r\n";
+    const string next = "GET /next HTTP/1.1\r\nHost: localhost\r\n\r\n";
+    TC_NetWorkBuffer buf(nullptr);
+    TC_HttpRequest request;
+    buf.addBuffer(first.substr(0, first.size()-1));
+    EXPECT_FALSE(request.decode(buf));
+    buf.addBuffer("\n");
+    ASSERT_TRUE(request.decode(buf));
+    EXPECT_EQ("x", request.getContent());
+    ASSERT_TRUE(request.decode(first));
+    EXPECT_EQ("x", request.getContent());
+    buf.addBuffer(next);
+    EXPECT_FALSE(request.decode(buf));
+    ASSERT_TRUE(buf.moveHeader(first.size()));
+    ASSERT_TRUE(request.decode(buf));
+    EXPECT_TRUE(request.isGET());
+    EXPECT_EQ("/next", request.getRequestUrl());
+    EXPECT_TRUE(request.getContent().empty());
+}
+
+TEST_F(UtilHttpTest, directDecodeRejectsTruncatedAndOversizedChunks)
+{
+    const string head = "POST / HTTP/1.1\r\nHost: localhost\r\nTransfer-Encoding: chunked\r\n\r\n";
+    TC_HttpRequest request;
+    for (const string suffix : {"ffffffffffffffffffff\r\n", "80000000\r\nx", "3\r\nxy", "0\r\n"})
+    {
+        const string wire = head + suffix;
+        TC_NetWorkBuffer buf(nullptr);
+        buf.addBuffer(wire);
+        EXPECT_FALSE(request.decode(buf));
+        EXPECT_FALSE(request.decode(wire));
+        EXPECT_EQ(wire, buf.getBuffersString());
+    }
+}
+
+TEST_F(UtilHttpTest, directDecodePreservesHeadersAndOwnedBody)
+{
+    TC_NetWorkBuffer buf(nullptr);
+    TC_HttpRequest request;
+    const string head = "POST /upload?a=1 HTTP/1.1\r\nHost: example.org\r\n"
+                        "Cookie: first=1\r\nCookie: second=2\r\nContent-Length: 3\r\n\r\n";
+    buf.addBuffer(head);
+    ASSERT_FALSE(TC_HttpRequest::checkRequest(buf));
+    buf.addBuffer("abc");
+    ASSERT_TRUE(request.decode(buf));
+    buf.clearBuffers();
+    buf.addBuffer(string(head.size()+3, 'z'));
+    EXPECT_EQ("abc", request.getContent());
+    EXPECT_EQ("example.org", request.getHost());
+    EXPECT_EQ("/upload", request.getRequestUrl());
+    EXPECT_EQ("a=1", request.getRequestParam());
+    EXPECT_EQ(head.size(), request.getHeadLength());
+    EXPECT_EQ(2u, request.getHeaders().count("Cookie"));
+}
+
+TEST_F(UtilHttpTest, copiedBuffersResumeIndependently)
+{
+    using Queue = TC_NetWorkBuffer;
+    const string prefix = "POST / HTTP/1.1\r\nHost: localhost\r\nTransfer-Encoding: chunked\r\n\r\n1\r\na\r\n";
+    Queue original(nullptr);
+    original.addBuffer(prefix);
+    ASSERT_FALSE(TC_HttpRequest::checkRequest(original));
+    Queue copy(original);
+    Queue assigned(nullptr);
+    assigned.addBuffer("GET /old HTTP/1.1\r\n\r\n");
+    ASSERT_TRUE(TC_HttpRequest::checkRequest(assigned));
+    assigned = original;
+
+    // The queues share existing blocks. Append independent blocks to each.
+    auto finish = [](Queue &queue, const string &suffix, const string &expected) {
+        queue.addBuffer(make_shared<Queue::Buffer>(suffix.data(), suffix.size()));
+        TC_HttpRequest request;
+        ASSERT_TRUE(request.decode(queue));
+        EXPECT_EQ(expected, request.getContent());
+    };
+    finish(copy, "1\r\nb\r\n0\r\n\r\n", "ab");
+    EXPECT_FALSE(TC_HttpRequest::checkRequest(original));
+    finish(assigned, "2\r\ncd\r\n0\r\n\r\n", "acd");
+    finish(original, "0\r\n\r\n", "a");
+    copy.clearBuffers();
+    assigned = assigned;
+    TC_HttpRequest request;
+    ASSERT_TRUE(request.decode(assigned));
+    EXPECT_EQ("acd", request.getContent());
+}
+
+TEST_F(UtilHttpTest, alternateBinaryAndHttpOnReusedQueue)
+{
+    TC_NetWorkBuffer buf(nullptr);
+    int context = 7;
+    buf.setContextData(&context);
+    const string wire = "POST / HTTP/1.1\r\nHost: localhost\r\nContent-Length: 3\r\n\r\nabc";
+    for (int i = 0; i < 32; ++i)
+    {
+        vector<char> binary;
+        buf.addBuffer("\x04xyz", 4);
+        ASSERT_EQ(TC_NetWorkBuffer::PACKET_FULL, buf.parseBufferOf1(binary, 1, 255));
+        EXPECT_EQ("xyz", string(binary.begin(), binary.end()));
+        buf.addBuffer(wire.substr(0, 9));
+        EXPECT_FALSE(TC_HttpRequest::checkRequest(buf));
+        buf.addBuffer(wire.substr(9));
+        TC_HttpRequest request;
+        ASSERT_TRUE(request.decode(buf));
+        EXPECT_EQ("abc", request.getContent());
+        if (i % 2) { ASSERT_TRUE(buf.moveHeader(wire.size())); }
+        else buf.clearBuffers();
+        EXPECT_EQ(&context, buf.getContextData());
+    }
+}

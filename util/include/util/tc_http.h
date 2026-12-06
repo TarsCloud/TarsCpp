@@ -1346,7 +1346,6 @@ protected:
 class UTIL_DLL_API TC_HttpRequest : public TC_Http
 {
     bool encodeHead(string &out);
-    static bool checkParts(const char *data, size_t available, TC_NetWorkBuffer *blocks);
 
 public:
 
@@ -1388,7 +1387,10 @@ public:
 
     /**
      * 检查http包是否收全
-     * Check if the HTTP package is complete
+     * Check if the HTTP package is complete.
+     * 检包进度随缓冲区保存。直接修改已检查的字节后，请调用 buff.compute()。
+     * Appends resume parsing. After editing existing bytes in place, call
+     * buff.compute() to invalidate cached progress before checking again.
      * @param buff
      * @return
      */
@@ -1447,6 +1449,13 @@ public:
 	* @throw         TC_HttpRequest_Exception
 	*/
 	bool decode(const vector<char> &sBuffer);
+
+    /**
+     * Decode exactly one request without consuming or merging the input.
+     * Reuses checkRequest progress. The decoded request owns its body.
+     * Returns false for incomplete input or additional bytes.
+     */
+    bool decode(TC_NetWorkBuffer &buffer);
 
 	/**
      * @brief 解析http请求,

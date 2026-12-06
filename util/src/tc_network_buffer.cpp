@@ -255,6 +255,7 @@ void TC_NetWorkBuffer::addLength(size_t length)
 
 void TC_NetWorkBuffer::subLength(size_t length)
 {
+	if (_http.state) resetHttpProgress();
 	assert(this->_length >= length);
 	
 	this->_length -= length;
@@ -273,6 +274,7 @@ void TC_NetWorkBuffer::popFront()
 
 void TC_NetWorkBuffer::compute()
 {
+	if (_http.state) resetHttpProgress();
 	while (_first && _first->empty())
 		popFront();
 
@@ -301,8 +303,46 @@ TC_NetWorkBuffer::buffer_iterator TC_NetWorkBuffer::find(const char *str, size_t
 	return std::search(begin(), end(), str, str + length);
 }
 
+// The next unread byte is usually in the last block. Walk backwards over
+// newly appended blocks only, even when a request spans thousands of reads.
+TC_NetWorkBuffer::buffer_iterator TC_NetWorkBuffer::httpCursor(size_t offset) const
+{
+	if (offset >= _length || offset < _first->length())
+		return buffer_iterator(this, offset);
+
+	size_t limit = _length;
+	auto cursor = end();
+	auto it = _remaining.end();
+	while (it != _remaining.begin())
+	{
+		--it;
+		limit -= (*it)->length();
+		if (offset >= limit)
+		{
+			cursor._it = it;
+			cursor._offset = offset;
+			cursor._pos = offset - limit;
+			return cursor;
+		}
+	}
+	return cursor;
+}
+
+void TC_NetWorkBuffer::appendHttpBytes(std::string &out, buffer_iterator &cursor, size_t length)
+{
+	while (length)
+	{
+		const auto block = cursor.current();
+		const size_t n = std::min(length, block->length() - cursor._pos);
+		out.append(block->buffer() + cursor._pos, n);
+		cursor += n;
+		length -= n;
+	}
+}
+
 void TC_NetWorkBuffer::clearBuffers()
 {
+	if (_http.state) resetHttpProgress();
 	_first.reset();
 	_remaining.clear();
 	_length = 0;
@@ -462,6 +502,7 @@ bool TC_NetWorkBuffer::moveHeader(size_t len)
 {
 	if (_length < len)
 		return false;
+	if (len && _http.state) resetHttpProgress();
 
 	while (len)
 	{
@@ -524,18 +565,20 @@ TC_NetWorkBuffer::PACKET_TYPE TC_NetWorkBuffer::checkHttp()
 
 TC_NetWorkBuffer::PACKET_TYPE TC_NetWorkBuffer::parseHttp(TC_NetWorkBuffer&in, vector<char> &out)
 {
-//	LOG_CONSOLE_DEBUG << in.mergeBuffers() << endl;
+	const auto result = in.checkHttp();
+	if (result != PACKET_FULL) return result;
 
-	TC_NetWorkBuffer::PACKET_TYPE b = in.checkHttp();
-
-	if (b == PACKET_FULL)
-	{
-		out = in.getBuffers();
-
-		in.clearBuffers();
-	}
-
-	return b;
+	// Preserve the raw packet contract, reusing the caller's allocation.
+	out.clear();
+	out.reserve(in._length);
+	auto append = [&out](const shared_ptr<Buffer> &block) {
+		if (!block->empty())
+			out.insert(out.end(), block->buffer(), block->buffer() + block->length());
+	};
+	append(in._first);
+	for (const auto &block : in._remaining) append(block);
+	in.clearBuffers();
+	return result;
 }
 
 
