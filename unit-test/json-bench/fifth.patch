@@ -1,0 +1,29 @@
+--- a/util/src/tc_json.cpp
++++ b/util/src/tc_json.cpp
+@@ -1088,8 +1088,25 @@
+ 
+ void TC_Json::writeValue(const JsonValuePtr &p, vector<char> &buf, bool withSpace)
+ {
+-	// Stage after the previous contents so a failed write preserves them.
++	// Moving a large result over the old prefix costs more than staging
++	// separately. Use the previous length as a hint for repeated writes.
++	const size_t swapThreshold = 64 * 1024;
+ 	const size_t old = buf.size();
++	if (old >= swapThreshold)
++	{
++		vector<char> next;
++		next.reserve(old);
++		VectorOutput out = {next};
++		writeNode(p, out, withSpace);
++		if (next.size() >= swapThreshold)
++			buf.swap(next);
++		else
++			// Keep capacity when alternating large and small documents.
++			buf.assign(next.begin(), next.end());
++		return;
++	}
++
++	// Small and empty outputs reuse capacity. Roll back any partial suffix.
+ 	VectorOutput out = {buf};
+ 	try
+ 	{

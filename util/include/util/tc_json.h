@@ -17,6 +17,7 @@
 
 #pragma once
 
+#include <new>
 #include <string>
 #include <unordered_map>
 #include <vector>
@@ -59,6 +60,19 @@ class UTIL_DLL_API JsonValue : public TC_HandleBase
 {
 public:
 	virtual eJsonType getType()=0;
+
+	// Keep ordinary new/delete (including application placement overloads).
+	// Only the final intrusive reference can recycle a built-in node.
+	void decRef()
+	{
+		if (releaseLastReference())
+			releaseNode();
+	}
+
+private:
+	void releaseNode();
+
+public:
 	virtual ~JsonValue()
 	{
 	}
@@ -118,8 +132,16 @@ typedef TC_AutoPtr<JsonValueString> JsonValueStringPtr;
  */
 class UTIL_DLL_API JsonValueNum : public JsonValue
 {
+	friend class TC_Json;
+	static int64_t integerPart(double d)
+	{
+		if (d != d) return 0;
+		if (d >= -double(INT64_MIN)) return INT64_MAX;
+		if (d <= double(INT64_MIN)) return INT64_MIN;
+		return static_cast<int64_t>(d);
+	}
 public:
-	JsonValueNum(double d,bool isInt=false):value(d),lvalue(d),isInt(isInt)
+	JsonValueNum(double d,bool isInt=false):value(d),lvalue(integerPart(d)),isInt(isInt)
 	{
 	}
 	JsonValueNum(int64_t d,bool isInt=true):value(d), lvalue(d),isInt(isInt)
@@ -250,6 +272,8 @@ typedef TC_AutoPtr<JsonValueBoolean> JsonValueBooleanPtr;
  */
 class UTIL_DLL_API BufferJsonReader
 {
+	friend class TC_Json;
+
 	/*buffer*/
 	const char *        _buf;		///< 缓冲区
 	/*buffer length*/
@@ -353,49 +377,29 @@ private:
 
 	static void mergeObj(JsonValuePtr from, JsonValuePtr to, vector<string>& path);
 
-	//string 类型到json字符串
-	//string type to json string
-	static void writeString(const JsonValueStringPtr & p, string& ostr);
-	static void writeString(const string & s, string& ostr);
-
-	//num 类型到json字符串
-	//num type to json string
-	static void writeNum(const JsonValueNumPtr & p, string& ostr);
-
-	//obj 类型到json字符串
-	//obj type to json string
-	static void writeObj(const JsonValueObjPtr & p, string& ostr, bool withSpace = false);
-
-	//array 类型到json字符串
-	//array type to json string
-	static void writeArray(const JsonValueArrayPtr & p, string& ostr, bool withSpace = false);
-
-	//boolean 类型到json字符串
-	//boolean type to json string
-	static void writeBoolean(const JsonValueBooleanPtr & p, string& ostr);
-
 	//读取json的value类型 也就是所有的json类型 如果不符合规范会抛异常
 	//Reading json's value type means that all JSON types throw an exception if they do not conform to the specification
 	static JsonValuePtr getValue(BufferJsonReader & reader);
 	//读取json的object 如果不符合规范会抛异常
 	//Reading json's object throws an exception if it does not conform to the specification
-	static JsonValueObjPtr getObj(BufferJsonReader & reader);
+	static JsonValuePtr getObj(BufferJsonReader & reader);
 	//读取json的array(数组) 如果不符合规范会抛异常
 	//Reading json's array (array) throws an exception if it does not conform to the specification
-	static JsonValueArrayPtr getArray(BufferJsonReader & reader);
+	static JsonValuePtr getArray(BufferJsonReader & reader);
 	//读取json的string 如 "dfdf" 如果不符合规范会抛异常
 	//A string reading json, such as "dfdf", throws an exception if it does not conform to the specification
-	static JsonValueStringPtr getString(BufferJsonReader & reader,char head='\"');
+	static void readString(BufferJsonReader &reader, char head, string &out);
+	static JsonValuePtr getString(BufferJsonReader & reader,char head='\"');
 	//读取json的数字 如 -213.56 如果不符合规范会抛异常
 	//Reading JSON numbers such as -213.56 throws an exception if it does not conform to the specification
-	static JsonValueNumPtr getNum(BufferJsonReader & reader,char head);
+	static JsonValuePtr getNum(BufferJsonReader & reader,char head);
 	//读取json的boolean值  如 true false 如果不符合规范会抛异常
 	//Reading json's Boolean value such as true false throws an exception if it does not conform to the specification
-	static JsonValueBooleanPtr getBoolean(BufferJsonReader & reader,char c);
+	static JsonValuePtr getBoolean(BufferJsonReader & reader,char c);
 	//读取json的 null 如果不符合规范会抛异常
 	//Reading json's null throws an exception if it does not conform to the specification
 	//static JsonValuePtr getNull(BufferJsonReader & reader,char c);
-	static JsonValueNullPtr getNull(BufferJsonReader & reader,char c);
+	static JsonValuePtr getNull(BufferJsonReader & reader,char c);
 	//获取16进制形式的值 如\u003f 如果不符合规范会抛异常
 	//Judging whether a character meets json's definition of a blank character Gets a value in hexadecimal form such as \u003f Throws an exception if it does not conform to the specification
 	static uint32_t getHex(BufferJsonReader & reader);

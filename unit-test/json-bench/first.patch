@@ -1,0 +1,321 @@
+diff --git a/util/include/util/tc_json.h b/util/include/util/tc_json.h
+index 56fd16f..91e9583 100755
+--- a/util/include/util/tc_json.h
++++ b/util/include/util/tc_json.h
+@@ -355,24 +355,23 @@ private:
+ 
+ 	//string 类型到json字符串
+ 	//string type to json string
+-	static void writeString(const JsonValueStringPtr & p, string& ostr);
+ 	static void writeString(const string & s, string& ostr);
+ 
+ 	//num 类型到json字符串
+ 	//num type to json string
+-	static void writeNum(const JsonValueNumPtr & p, string& ostr);
++	static void writeNum(const JsonValueNum &p, string& ostr);
+ 
+ 	//obj 类型到json字符串
+ 	//obj type to json string
+-	static void writeObj(const JsonValueObjPtr & p, string& ostr, bool withSpace = false);
++	static void writeObj(const JsonValueObj &p, string& ostr, bool withSpace = false);
+ 
+ 	//array 类型到json字符串
+ 	//array type to json string
+-	static void writeArray(const JsonValueArrayPtr & p, string& ostr, bool withSpace = false);
++	static void writeArray(const JsonValueArray &p, string& ostr, bool withSpace = false);
+ 
+ 	//boolean 类型到json字符串
+ 	//boolean type to json string
+-	static void writeBoolean(const JsonValueBooleanPtr & p, string& ostr);
++	static void writeBoolean(const JsonValueBoolean &p, string& ostr);
+ 
+ 	//读取json的value类型 也就是所有的json类型 如果不符合规范会抛异常
+ 	//Reading json's value type means that all JSON types throw an exception if they do not conform to the specification
+@@ -385,6 +384,7 @@ private:
+ 	static JsonValueArrayPtr getArray(BufferJsonReader & reader);
+ 	//读取json的string 如 "dfdf" 如果不符合规范会抛异常
+ 	//A string reading json, such as "dfdf", throws an exception if it does not conform to the specification
++	static void readString(BufferJsonReader &reader, char head, string &out);
+ 	static JsonValueStringPtr getString(BufferJsonReader & reader,char head='\"');
+ 	//读取json的数字 如 -213.56 如果不符合规范会抛异常
+ 	//Reading JSON numbers such as -213.56 throws an exception if it does not conform to the specification
+diff --git a/util/src/tc_json.cpp b/util/src/tc_json.cpp
+index be1f0f6..fa583bb 100755
+--- a/util/src/tc_json.cpp
++++ b/util/src/tc_json.cpp
+@@ -202,7 +202,8 @@ JsonValueObjPtr TC_Json::getObj(BufferJsonReader & reader)
+ 			snprintf(s, sizeof(s), "get obj error(key is not string)[pos:%u]", (uint32_t)reader.getCur());
+ 			throw TC_Json_Exception(s);
+ 		}
+-		JsonValueStringPtr pString=getString(reader);
++		string key;
++		readString(reader, '"', key);
+ 		c=reader.read();
+ 		FILTER_SPACE;
+ 		if(c != ':')
+@@ -212,7 +213,7 @@ JsonValueObjPtr TC_Json::getObj(BufferJsonReader & reader)
+ 			throw TC_Json_Exception(s);
+ 		}
+ 		JsonValuePtr pValue=getValue(reader);
+-		p->value[pString->value]=pValue;
++		p->value[std::move(key)] = pValue;
+ 
+ 		c=reader.read();
+ 		FILTER_SPACE;
+@@ -266,6 +267,12 @@ JsonValueArrayPtr TC_Json::getArray(BufferJsonReader & reader)
+ JsonValueStringPtr TC_Json::getString(BufferJsonReader & reader,char head)
+ {
+ 	JsonValueStringPtr p = new JsonValueString();
++	readString(reader, head, p->value);
++	return p;
++}
++
++void TC_Json::readString(BufferJsonReader &reader, char head, string &out)
++{
+ 	const char * pChar=reader.getPoint();
+ 	char c;
+ 	uint32_t i=0;
+@@ -274,47 +281,47 @@ JsonValueStringPtr TC_Json::getString(BufferJsonReader & reader,char head)
+ 		c=reader.read();
+ 		if(c == '\\')
+ 		{
+-			p->value.append(pChar,i);
++			out.append(pChar,i);
+ 			pChar=pChar+i+2;
+ 			i=0;
+ 			c=reader.read();
+ 			if(c == '\\' || c == '\"' || c == '/')
+-				p->value.append(1,c);
++				out.append(1,c);
+ 			else if(c == 'b')
+-				p->value.append(1,'\b');
++				out.append(1,'\b');
+ 			else if(c == 'f')
+-				p->value.append(1,'\f');
++				out.append(1,'\f');
+ 			else if(c == 'n')
+-				p->value.append(1,'\n');
++				out.append(1,'\n');
+ 			else if(c == 'r')
+-				p->value.append(1,'\r');
++				out.append(1,'\r');
+ 			else if(c == 't')
+-				p->value.append(1,'\t');
++				out.append(1,'\t');
+ 			else if(c == 'u')
+ 			{
+ 				uint32_t iCode=getHex(reader);
+ 
+ 				if (iCode < 0x00080)
+ 				{
+-					p->value.append(1,(char)(iCode & 0xFF));
++					out.append(1,(char)(iCode & 0xFF));
+ 				}
+ 				else if (iCode < 0x00800)
+ 				{
+-					p->value.append(1,(char)(0xC0 + ((iCode >> 6) & 0x1F)));
+-					p->value.append(1,(char)(0x80 + (iCode & 0x3F)));
++					out.append(1,(char)(0xC0 + ((iCode >> 6) & 0x1F)));
++					out.append(1,(char)(0x80 + (iCode & 0x3F)));
+ 				}
+ 				else if (iCode < 0x10000)
+ 				{
+-					p->value.append(1,(char)(0xE0 + ((iCode >> 12) & 0x0F)));
+-					p->value.append(1,(char)(0x80 + ((iCode >> 6) & 0x3F)));
+-					p->value.append(1,(char)(0x80 + (iCode & 0x3F)));
++					out.append(1,(char)(0xE0 + ((iCode >> 12) & 0x0F)));
++					out.append(1,(char)(0x80 + ((iCode >> 6) & 0x3F)));
++					out.append(1,(char)(0x80 + (iCode & 0x3F)));
+ 				}
+ 				else
+ 				{
+-					p->value.append(1,(char)(0xF0 + ((iCode >> 18) & 0x07)));
+-					p->value.append(1,(char)(0x80 + ((iCode >> 12) & 0x3F)));
+-					p->value.append(1,(char)(0x80 + ((iCode >> 6) & 0x3F)));
+-					p->value.append(1,(char)(0x80 + (iCode & 0x3F)));
++					out.append(1,(char)(0xF0 + ((iCode >> 18) & 0x07)));
++					out.append(1,(char)(0x80 + ((iCode >> 12) & 0x3F)));
++					out.append(1,(char)(0x80 + ((iCode >> 6) & 0x3F)));
++					out.append(1,(char)(0x80 + (iCode & 0x3F)));
+ 				}
+ 
+ 				pChar+=4;
+@@ -330,13 +337,13 @@ JsonValueStringPtr TC_Json::getString(BufferJsonReader & reader,char head)
+ //                    throw TC_Json_Exception(s);
+ //                }
+ //                pChar+=4;
+-//                p->value.append(1,(char)iCode);
++//                out.append(1,(char)iCode);
+ //#if 0
+ //                //还要再读一个
+ //                if(iCode<0xd800)
+ //                {
+-//                    p->value.append(1,(char)(iCode>>2&0x00ff));
+-//                    p->value.append(1,(char)(iCode&0x00ff));
++//                    out.append(1,(char)(iCode>>2&0x00ff));
++//                    out.append(1,(char)(iCode&0x00ff));
+ //                }
+ //                else
+ //                {
+@@ -366,8 +373,7 @@ JsonValueStringPtr TC_Json::getString(BufferJsonReader & reader,char head)
+ 		else
+ 			i++;
+ 	}
+-	p->value.append(pChar,i);
+-	return p;
++	out.append(pChar,i);
+ }
+ 
+ JsonValueNumPtr TC_Json::getNum(BufferJsonReader & reader,char head)
+@@ -607,19 +613,19 @@ void TC_Json::writeValue(const JsonValuePtr & p, string& ostr, bool withSpace)
+ 	switch(p->getType())
+ 	{
+ 		case eJsonTypeString :
+-			writeString(JsonValueStringPtr::dynamicCast(p), ostr);
++			writeString(dynamic_cast<const JsonValueString&>(*p).value, ostr);
+ 			break;
+ 		case eJsonTypeNum:
+-			writeNum(JsonValueNumPtr::dynamicCast(p), ostr);
++			writeNum(dynamic_cast<const JsonValueNum&>(*p), ostr);
+ 			break;
+ 		case eJsonTypeObj:
+-			writeObj(JsonValueObjPtr::dynamicCast(p), ostr, withSpace);
++			writeObj(dynamic_cast<const JsonValueObj&>(*p), ostr, withSpace);
+ 			break;
+ 		case eJsonTypeArray:
+-		    writeArray(JsonValueArrayPtr::dynamicCast(p), ostr, withSpace);
++		    writeArray(dynamic_cast<const JsonValueArray&>(*p), ostr, withSpace);
+ 			break;
+ 		case eJsonTypeBoolean:
+-			writeBoolean(JsonValueBooleanPtr::dynamicCast(p), ostr);
++			writeBoolean(dynamic_cast<const JsonValueBoolean&>(*p), ostr);
+ 			break;
+         case eJsonTypeNull:
+             ostr += "null";
+@@ -630,18 +636,19 @@ void TC_Json::writeValue(const JsonValuePtr & p, string& ostr, bool withSpace)
+ }
+ 
+ 
+-void TC_Json::writeString(const JsonValueStringPtr & p, string& ostr)
+-{
+-	writeString(p->value, ostr);
+-}
+-
+ void TC_Json::writeString(const string & s, string& ostr)
+ {
+ 	ostr += "\"";
+-	std::string::const_iterator it(s.begin()),
+-		itEnd(s.end());
+-	for (; it != itEnd; ++it)
++	const char *start = s.data();
++	const char *end = start + s.size();
++	for (const char *it = start; it != end; ++it)
+ 	{
++		const unsigned char c = *it;
++		if (c >= 0x20 && c != '"' && c != '\\' && c != '/')
++			continue;
++
++		ostr.append(start, it - start);
++		start = it + 1;
+ 		switch(*it)
+ 		{
+ 			case '"':
+@@ -670,59 +677,33 @@ void TC_Json::writeString(const string & s, string& ostr)
+ 				break;
+ 			default:
+ 			{
+-				if((unsigned char)(*it)<0x20)
+-				{
+-					char buf[16];
+-					snprintf(buf,sizeof(buf),"\\u%04x",(unsigned char)*it);
+-					ostr += string(buf,6);
+-				}
+-				else
+-				{
+-					ostr.push_back(*it);
+-				}
++				static const char hex[] = "0123456789abcdef";
++				ostr += "\\u00";
++				ostr.push_back(hex[c >> 4]);
++				ostr.push_back(hex[c & 15]);
+ 				break;
+ 			}
+ 		}
+ 	}
+-	ostr += "\"";
++	ostr.append(start, end - start);
++	ostr.push_back('"');
+ }
+ 
+-
+-void TC_Json::writeNum(const JsonValueNumPtr & p, string& ostr)
++void TC_Json::writeNum(const JsonValueNum &p, string& ostr)
+ {
+-	ostringstream ss;
+-	if (std::isnan(p->value))
+-	{
+-		ss << "null";
+-	}
+-	else if (!p->isInt)
+-	{
+-        if(std::isinf(p->value))
+-        {
+-            ss << "null";
+-        }
+-        else if(std::isnan(p->value))
+-        {
+-            ss << "null";
+-        }
+-        else
+-        {
+-            ss << TC_Common::tostr(p->value);
+-        }
+-	}
++	if (std::isnan(p.value) || (!p.isInt && std::isinf(p.value)))
++		ostr += "null";
++	else if (p.isInt)
++		ostr += std::to_string(p.lvalue);
+ 	else
+-	{
+-		ss << (int64_t)p->lvalue;
+-	}
+-
+-	ostr += ss.str();
++		ostr += TC_Common::tostr(p.value);
+ }
+ 
+ 
+-void TC_Json::writeObj(const JsonValueObjPtr & p, string& ostr, bool withSpace)
++void TC_Json::writeObj(const JsonValueObj &p, string& ostr, bool withSpace)
+ {
+     ostr += (withSpace ? "{ " : "{");
+-	unordered_map<string,JsonValuePtr>::const_iterator it(p->value.begin()), it_end(p->value.end());
++	unordered_map<string,JsonValuePtr>::const_iterator it(p.value.begin()), it_end(p.value.end());
+ 	while (it != it_end)
+ 	{
+ 		writeString(it->first, ostr);
+@@ -736,10 +717,10 @@ void TC_Json::writeObj(const JsonValueObjPtr & p, string& ostr, bool withSpace)
+ 	ostr += (withSpace ? " }" : "}");
+ }
+ 
+-void TC_Json::writeArray(const JsonValueArrayPtr & p, string& ostr, bool withSpace)
++void TC_Json::writeArray(const JsonValueArray &p, string& ostr, bool withSpace)
+ {
+     ostr += (withSpace ? "[ " : "[");
+-	vector<JsonValuePtr>::const_iterator it(p->value.begin()), it_end(p->value.end());
++	vector<JsonValuePtr>::const_iterator it(p.value.begin()), it_end(p.value.end());
+ 	while (it != it_end)
+ 	{
+ 		writeValue(*it, ostr);
+@@ -751,9 +732,9 @@ void TC_Json::writeArray(const JsonValueArrayPtr & p, string& ostr, bool withSpa
+ 	ostr += (withSpace ? " ]" : "]");
+ }
+ 
+-void TC_Json::writeBoolean(const JsonValueBooleanPtr & p, string& ostr)
++void TC_Json::writeBoolean(const JsonValueBoolean &p, string& ostr)
+ {
+-	if(p->value)
++	if(p.value)
+ 		ostr += "true";
+ 	else
+ 		ostr += "false";

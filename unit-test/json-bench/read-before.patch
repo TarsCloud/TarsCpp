@@ -1,0 +1,215 @@
+--- a/tc_json.cpp
++++ b/tc_json.cpp
+@@ -19,9 +19,6 @@
+ 
+ #if defined(TARS_JSON_SSE2)
+ #include <emmintrin.h>
+-#if defined(_MSC_VER)
+-#include <intrin.h>
+-#endif
+ #elif defined(TARS_JSON_NEON)
+ #if defined(_MSC_VER) && !defined(__clang__)
+ #include <arm64_neon.h>
+@@ -416,107 +413,109 @@
+ 	return owner;
+ }
+ 
+-namespace
+-{
+-// Return the first delimiter or escape. Never load past the supplied buffer,
+-// which may be an unterminated vector and may contain embedded zero bytes.
+-inline const char *findStringStop(const char *p, const char *end, char quote)
+-{
+-#if defined(TARS_JSON_SSE2) || defined(TARS_JSON_NEON)
+-	while (end - p >= 16)
+-	{
+-#if defined(TARS_JSON_SSE2)
+-		const __m128i bytes = _mm_loadu_si128(reinterpret_cast<const __m128i *>(p));
+-		const __m128i stops = _mm_or_si128(_mm_cmpeq_epi8(bytes, _mm_set1_epi8(quote)),
+-		                                   _mm_cmpeq_epi8(bytes, _mm_set1_epi8('\\')));
+-		const unsigned mask = static_cast<unsigned>(_mm_movemask_epi8(stops));
+-		if (mask)
+-		{
+-#if defined(_MSC_VER)
+-			unsigned long index;
+-			_BitScanForward(&index, mask);
+-			return p + index;
+-#elif defined(__GNUC__) || defined(__clang__)
+-			return p + __builtin_ctz(mask);
+-#else
+-			break;
+-#endif
+-		}
+-#else
+-		const uint8x16_t bytes = vld1q_u8(reinterpret_cast<const uint8_t *>(p));
+-		const uint8x16_t stops = vorrq_u8(vceqq_u8(bytes, vdupq_n_u8(quote)),
+-		                                  vceqq_u8(bytes, vdupq_n_u8('\\')));
+-		if (vmaxvq_u8(stops))
+-			break;
+-#endif
+-		p += 16;
+-	}
+-#endif
+-	// Locate the first hit in a matching block, or scan the remaining tail.
+-	while (p != end && *p != quote && *p != '\\')
+-		++p;
+-	return p;
+-}
+-}
+-
+ void TC_Json::readString(BufferJsonReader &reader, char head, string &out)
+ {
+-	const char *end = reader._buf + reader._buf_len;
+-	for (;;)
++	const char * pChar=reader.getPoint();
++	char c;
++	uint32_t i=0;
++	while(1)
+ 	{
+-		const char *start = reader.getPoint();
+-		// Consecutive escapes have no ordinary bytes to append.
+-		const char *stop = start != end && (*start == '\\' || *start == head)
+-			? start : findStringStop(start, end, head);
+-		reader._cur += stop - start;
+-		// Keep the reader's original exception and byte offset on truncation.
+-		const char marker = reader.read();
+-		if (stop != start)
+-			out.append(start, stop - start);
+-		if (marker == head)
+-			return;
+-
+-		const char c = reader.read();
+-		if(c == '\\' || c == '\"' || c == '/')
+-			out.append(1,c);
+-		else if(c == 'b')
+-			out.append(1,'\b');
+-		else if(c == 'f')
+-			out.append(1,'\f');
+-		else if(c == 'n')
+-			out.append(1,'\n');
+-		else if(c == 'r')
+-			out.append(1,'\r');
+-		else if(c == 't')
+-			out.append(1,'\t');
+-		else if(c == 'u')
++		c=reader.read();
++		if(c == '\\')
+ 		{
+-			uint32_t iCode=getHex(reader);
+-
+-			if (iCode < 0x00080)
+-			{
+-				out.append(1,(char)(iCode & 0xFF));
+-			}
+-			else if (iCode < 0x00800)
+-			{
+-				out.append(1,(char)(0xC0 + ((iCode >> 6) & 0x1F)));
+-				out.append(1,(char)(0x80 + (iCode & 0x3F)));
+-			}
+-			else if (iCode < 0x10000)
+-			{
+-				out.append(1,(char)(0xE0 + ((iCode >> 12) & 0x0F)));
+-				out.append(1,(char)(0x80 + ((iCode >> 6) & 0x3F)));
+-				out.append(1,(char)(0x80 + (iCode & 0x3F)));
+-			}
+-			else
++			out.append(pChar,i);
++			pChar=pChar+i+2;
++			i=0;
++			c=reader.read();
++			if(c == '\\' || c == '\"' || c == '/')
++				out.append(1,c);
++			else if(c == 'b')
++				out.append(1,'\b');
++			else if(c == 'f')
++				out.append(1,'\f');
++			else if(c == 'n')
++				out.append(1,'\n');
++			else if(c == 'r')
++				out.append(1,'\r');
++			else if(c == 't')
++				out.append(1,'\t');
++			else if(c == 'u')
+ 			{
+-				out.append(1,(char)(0xF0 + ((iCode >> 18) & 0x07)));
+-				out.append(1,(char)(0x80 + ((iCode >> 12) & 0x3F)));
+-				out.append(1,(char)(0x80 + ((iCode >> 6) & 0x3F)));
+-				out.append(1,(char)(0x80 + (iCode & 0x3F)));
++				uint32_t iCode=getHex(reader);
++
++				if (iCode < 0x00080)
++				{
++					out.append(1,(char)(iCode & 0xFF));
++				}
++				else if (iCode < 0x00800)
++				{
++					out.append(1,(char)(0xC0 + ((iCode >> 6) & 0x1F)));
++					out.append(1,(char)(0x80 + (iCode & 0x3F)));
++				}
++				else if (iCode < 0x10000)
++				{
++					out.append(1,(char)(0xE0 + ((iCode >> 12) & 0x0F)));
++					out.append(1,(char)(0x80 + ((iCode >> 6) & 0x3F)));
++					out.append(1,(char)(0x80 + (iCode & 0x3F)));
++				}
++				else
++				{
++					out.append(1,(char)(0xF0 + ((iCode >> 18) & 0x07)));
++					out.append(1,(char)(0x80 + ((iCode >> 12) & 0x3F)));
++					out.append(1,(char)(0x80 + ((iCode >> 6) & 0x3F)));
++					out.append(1,(char)(0x80 + (iCode & 0x3F)));
++				}
++
++				pChar+=4;
++
++//                char s[64];
++//                snprintf(s, sizeof(s), "get string error1(\\u)[pos:%u], code:%x", (uint32_t)reader.getCur(), iCode);
++//                cout << s << endl;
++//
++//                if(iCode>0xff)
++//                {
++//                    char s[64];
++//                    snprintf(s, sizeof(s), "get string error1(\\u)[pos:%u], code:%x", (uint32_t)reader.getCur(), iCode);
++//                    throw TC_Json_Exception(s);
++//                }
++//                pChar+=4;
++//                out.append(1,(char)iCode);
++//#if 0
++//                //还要再读一个
++//                if(iCode<0xd800)
++//                {
++//                    out.append(1,(char)(iCode>>2&0x00ff));
++//                    out.append(1,(char)(iCode&0x00ff));
++//                }
++//                else
++//                {
++//                    uint16_t iCodeTwelve=0;
++//                    c=reader.read();
++//                    if(c == '\\' && (c=reader.read(),c=='u'))
++//                    {
++//                        iCodeTwelve=getHex();
++//                    }
++//                    if(iCodeTwelve<0xdc00)
++//                    {
++//                        char s[64];
++//                        snprintf(s, sizeof(s), "get string error2(\\u)[pos:%u]", (uint32_t)reader.getCur());
++//                        throw TC_Json_Exception(s);
++//                    }
++//                    int iBuf=0;
++//                    iCode=iCode&0x03ff;
++//                    iBuf=(iCode<10);
++//                    iBuf+=(iCodeTwelve&0x03ff);
++//                    iBuf+=0x10000;
++//                }
++//#endif
+ 			}
+ 		}
++		else if(c==head)
++			break;
++		else
++			i++;
+ 	}
++	out.append(pChar,i);
+ }
+ 
+ JsonValuePtr TC_Json::getNum(BufferJsonReader & reader,char head)

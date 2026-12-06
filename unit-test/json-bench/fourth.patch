@@ -1,0 +1,443 @@
+--- a/util/include/util/tc_json.h
++++ b/util/include/util/tc_json.h
+@@ -61,32 +61,18 @@
+ public:
+ 	virtual eJsonType getType()=0;
+ 
+-	// Keep standard placement, nothrow and over-aligned allocation forms
+-	// available when defining class-specific allocation and deallocation.
+-	static void *operator new(size_t size);
+-	static void operator delete(void *ptr, size_t size) noexcept;
+-	static void *operator new(size_t, void *ptr) noexcept { return ptr; }
+-	static void operator delete(void *, void *) noexcept {}
+-	static void *operator new(size_t size, const std::nothrow_t &) noexcept;
+-	static void operator delete(void *ptr, const std::nothrow_t &) noexcept;
+-#if defined(__cpp_aligned_new)
+-	static void *operator new(size_t size, std::align_val_t alignment)
++	// Keep ordinary new/delete (including application placement overloads).
++	// Only the final intrusive reference can recycle a built-in node.
++	void decRef()
+ 	{
+-		return ::operator new(size, alignment);
++		if (releaseLastReference())
++			releaseNode();
+ 	}
+-	static void operator delete(void *ptr, std::align_val_t alignment) noexcept
+-	{
+-		::operator delete(ptr, alignment);
+-	}
+-	static void *operator new(size_t size, std::align_val_t alignment, const std::nothrow_t &tag) noexcept
+-	{
+-		return ::operator new(size, alignment, tag);
+-	}
+-	static void operator delete(void *ptr, std::align_val_t alignment, const std::nothrow_t &tag) noexcept
+-	{
+-		::operator delete(ptr, alignment, tag);
+-	}
+-#endif
++
++private:
++	void releaseNode();
++
++public:
+ 	virtual ~JsonValue()
+ 	{
+ 	}
+--- a/util/include/util/tc_autoptr.h
++++ b/util/include/util/tc_autoptr.h
+@@ -73,11 +73,8 @@
+      */
+     void decRef()
+     {
+-        if((--_atomic) == 0 && !_bNoDelete)
+-        {
+-            _bNoDelete = true;
++        if (releaseLastReference())
+             delete this;
+-        }
+     }
+ 
+     /**
+@@ -99,6 +96,14 @@
+     void setNoDelete(bool b)  { _bNoDelete = b; }
+ 
+ protected:
++    bool releaseLastReference()
++    {
++        if (--_atomic != 0 || _bNoDelete)
++            return false;
++        _bNoDelete = true;
++        return true;
++    }
++
+ 
+     /**
+      * @brief Constructor
+--- a/util/src/tc_json.cpp
++++ b/util/src/tc_json.cpp
+@@ -2,6 +2,7 @@
+ 
+ #include <cmath>
+ #include <array>
++#include <new>
+ 
+ // Select only instructions guaranteed by the compiler target. ARM64EC
+ // also defines x64 compatibility macros, so exclude it from the SSE path.
+@@ -45,12 +46,12 @@
+ namespace tars
+ {
+ 
+-#if defined(_WIN32) && (defined(UTIL_DLL_EXPORT) || defined(TARS_JSON_DLL_BUILD) || defined(__MINGW32__))
++#if defined(_WIN32) && (defined(UTIL_DLL_EXPORT) || defined(__MINGW32__))
+ // A DLL may be unloaded before worker threads exit. Do not register
+ // thread-local destructors whose code would then be unmapped. MinGW
+ // also uses this path to avoid re-entering emulated TLS at thread exit.
+-void *JsonValue::operator new(size_t size) { return ::operator new(size); }
+-void JsonValue::operator delete(void *ptr, size_t) noexcept { ::operator delete(ptr); }
++template<class T> static T *makeNode() { return new T(); }
++void JsonValue::releaseNode() { delete this; }
+ #else
+ namespace
+ {
+@@ -58,94 +59,97 @@
+ // destructors and may outlive the parser or be released on another thread.
+ struct FreeBlock { FreeBlock *next; };
+ 
+-struct Bin
++template<class T> struct Bin
+ {
+ 	FreeBlock *head = nullptr;
++	~Bin()
++	{
++		while (head)
++		{
++			auto *block = head;
++			head = block->next;
++			::operator delete(block);
++		}
++	}
+ };
+ 
+ struct NodeCache;
+ thread_local NodeCache *activeCache = nullptr;
+ thread_local bool cacheDestroyed = false;
+ 
+-struct NodeCache
++#ifndef TARS_JSON_CACHE_KIB
++#define TARS_JSON_CACHE_KIB 384
++#endif
++struct NodeCache : Bin<JsonValueNum>, Bin<JsonValueString>, Bin<JsonValueBoolean>,
++                   Bin<JsonValueObj>, Bin<JsonValueArray>, Bin<JsonValueNull>
+ {
+-	// Only cache sizes used by built-in nodes, with a bounded per-thread cost.
+-	Bin bins[6];
+-	// Share a byte budget across sizes so a busy bin can use idle capacity.
+-	static constexpr size_t maxBytes = 384 * 1024;
++	static constexpr size_t maxBytes = size_t(TARS_JSON_CACHE_KIB) * 1024;
+ 	size_t cachedBytes = 0;
+ 	NodeCache() { activeCache = this; }
+ 	~NodeCache()
+ 	{
+ 		activeCache = nullptr;
+ 		cacheDestroyed = true;
+-		for (auto &bin : bins)
+-		{
+-			while (bin.head)
+-			{
+-				auto *block = bin.head;
+-				bin.head = block->next;
+-				::operator delete(block);
+-			}
+-		}
+-	}
+-
+-	Bin *find(size_t size)
+-	{
+-		// Equal-sized types intentionally share the first matching bin.
+-		if (size == sizeof(JsonValueNum)) return &bins[0];
+-		if (size == sizeof(JsonValueString)) return &bins[1];
+-		if (size == sizeof(JsonValueBoolean)) return &bins[2];
+-		if (size == sizeof(JsonValueObj)) return &bins[3];
+-		if (size == sizeof(JsonValueArray)) return &bins[4];
+-		if (size == sizeof(JsonValueNull)) return &bins[5];
+-		return nullptr;
+ 	}
+ };
+-
+ }
+ 
+-void *JsonValue::operator new(size_t size)
++template<class T> static T *makeNode()
+ {
++	const size_t size = sizeof(T);
+ 	if (!activeCache && !cacheDestroyed)
+ 	{
+ 		static thread_local NodeCache cache;
+ 		(void)cache;
+ 	}
+-	Bin *bin = activeCache ? activeCache->find(size) : nullptr;
++	Bin<T> *bin = activeCache;
+ 	if (!bin || !bin->head)
+-		return ::operator new(size);
++		return new T();
+ 	auto *block = bin->head;
+ 	bin->head = block->next;
+ 	activeCache->cachedBytes -= size;
+-	return block;
++	try { return ::new (block) T(); }
++	catch (...) { ::operator delete(block); throw; }
+ }
+ 
+-void JsonValue::operator delete(void *ptr, size_t size) noexcept
++template<class T> static void recycle(T *node)
+ {
+-	Bin *bin = activeCache ? activeCache->find(size) : nullptr;
+-	if (!ptr || !bin || size > NodeCache::maxBytes - activeCache->cachedBytes)
++	// Only exact built-in types reach here. External subclasses always use
++	// their virtual destructor and their own deallocation function.
++	node->~T();
++	if (sizeof(T) > NodeCache::maxBytes - activeCache->cachedBytes)
+ 	{
+-		::operator delete(ptr);
++		::operator delete(node);
+ 		return;
+ 	}
+-	bin->head = ::new (ptr) FreeBlock{bin->head};
+-	activeCache->cachedBytes += size;
++	Bin<T> *bin = activeCache;
++	bin->head = ::new (node) FreeBlock{bin->head};
++	activeCache->cachedBytes += sizeof(T);
++}
++
++void JsonValue::releaseNode()
++{
++	if (activeCache && activeCache->cachedBytes < NodeCache::maxBytes)
++	{
++		// A different RTTI address across DSOs simply bypasses the cache.
++		const std::type_info *type = &typeid(*this);
++		if (type == &typeid(JsonValueNum))
++			return recycle(static_cast<JsonValueNum*>(this));
++		if (type == &typeid(JsonValueString))
++			return recycle(static_cast<JsonValueString*>(this));
++		if (type == &typeid(JsonValueObj))
++			return recycle(static_cast<JsonValueObj*>(this));
++		if (type == &typeid(JsonValueBoolean))
++			return recycle(static_cast<JsonValueBoolean*>(this));
++		if (type == &typeid(JsonValueArray))
++			return recycle(static_cast<JsonValueArray*>(this));
++		if (type == &typeid(JsonValueNull))
++			return recycle(static_cast<JsonValueNull*>(this));
++	}
++	delete this;
+ }
+-
+ #endif
+ 
+-void *JsonValue::operator new(size_t size, const std::nothrow_t &) noexcept
+-{
+-	try { return JsonValue::operator new(size); }
+-	catch (...) { return nullptr; }
+-}
+-
+-void JsonValue::operator delete(void *ptr, const std::nothrow_t &) noexcept
+-{
+-	::operator delete(ptr);
+-}
+-
+ #define FILTER_SPACE while(isspace((int)c)) {c=reader.read();}
+ 
+ vector<JsonValuePtr>::iterator JsonValueArray::find(eJsonType type, const string &e)
+@@ -319,7 +323,7 @@
+ 
+ JsonValuePtr TC_Json::getObj(BufferJsonReader & reader)
+ {
+-	auto *p = new JsonValueObj();
++	auto *p = makeNode<JsonValueObj>();
+ 	JsonValuePtr owner(p);
+ 	bool bFirst=true;
+ 	while(1)
+@@ -367,7 +371,7 @@
+ 
+ JsonValuePtr TC_Json::getArray(BufferJsonReader & reader)
+ {
+-	auto *p = new JsonValueArray();
++	auto *p = makeNode<JsonValueArray>();
+ 	JsonValuePtr owner(p);
+ 	bool bFirst=true;
+ 	while(1)
+@@ -406,7 +410,7 @@
+ 
+ JsonValuePtr TC_Json::getString(BufferJsonReader & reader,char head)
+ {
+-	auto *p = new JsonValueString();
++	auto *p = makeNode<JsonValueString>();
+ 	JsonValuePtr owner(p);
+ 	readString(reader, head, p->value);
+ 	return owner;
+@@ -600,7 +604,7 @@
+ 	if(bExponentialNegative)
+ 		iExponential=0-iExponential;
+ 
+-	auto *p = new JsonValueNum();
++	auto *p = makeNode<JsonValueNum>();
+ 	JsonValuePtr owner(p);
+ 	p->isInt=!bFloat;
+ 	if(bFloat)
+@@ -672,7 +676,7 @@
+ 		throw TC_Json_Exception(s);
+ 	}
+ 
+-	auto *p = new JsonValueBoolean();
++	auto *p = makeNode<JsonValueBoolean>();
+ 	JsonValuePtr owner(p);
+ 	p->value=bValue;
+ 	return owner;
+@@ -701,7 +705,7 @@
+ 		snprintf(s, sizeof(s), "get NULL error[pos:%u]", (uint32_t)reader.getCur());
+ 		throw TC_Json_Exception(s);
+ 	}
+-	return new JsonValueNull();
++	return makeNode<JsonValueNull>();
+ }
+ 
+ uint32_t TC_Json::getHex(BufferJsonReader & reader)
+@@ -776,6 +780,16 @@
+ }
+ #endif
+ 
++inline char *prependDigits(char *pos, uint64_t digits)
++{
++	do
++	{
++		*--pos = '0' + digits % 10;
++		digits /= 10;
++	} while (digits);
++	return pos;
++}
++
+ template<class Output>
+ void writeDouble(double value, Output &out)
+ {
+@@ -812,11 +826,7 @@
+ 		}
+ 		if (pos != end)
+ 			*--pos = '.';
+-		do
+-		{
+-			*--pos = '0' + digits % 10;
+-			digits /= 10;
+-		} while (digits);
++		pos = prependDigits(pos, digits);
+ 		if (std::signbit(value))
+ 			*--pos = '-';
+ 		out.append(pos, end - pos);
+@@ -931,17 +941,18 @@
+ 		ostr += "null";
+ 	else if (p.isInt)
+ 	{
++		if (static_cast<uint64_t>(p.lvalue) < 10)
++		{
++			ostr.push_back(static_cast<char>('0' + p.lvalue));
++			return;
++		}
+ 		char buf[21];
+ 		char *end = buf + sizeof(buf);
+ 		char *pos = end;
+ 		uint64_t digits = static_cast<uint64_t>(p.lvalue);
+ 		if (p.lvalue < 0)
+ 			digits = 0 - digits;
+-		do
+-		{
+-			*--pos = '0' + digits % 10;
+-			digits /= 10;
+-		} while (digits);
++		pos = prependDigits(pos, digits);
+ 		if (p.lvalue < 0)
+ 			*--pos = '-';
+ 		ostr.append(pos, end - pos);
+@@ -977,7 +988,7 @@
+ // Count actual payload bytes, without extrapolating from a single large item.
+ void reserveStrings(const JsonValueArray &array, string &out)
+ {
+-	if (array.value.size() < 32)
++	if (array.value.size() < 32 || (out.capacity() - out.size()) / 3 >= array.value.size())
+ 		return;
+ 	const auto *first = dynamic_cast<const JsonValueString*>(array.value.front().get());
+ 	if (!first || first->value.size() < 64)
+@@ -1029,12 +1040,14 @@
+ }
+ 
+ template<class T>
+-const T &nodeAs(const JsonValue &node)
++const T &nodeAs(const JsonValuePtr &node)
+ {
+-	// Keep checked conversions for application-defined subclasses.
+-	if (typeid(node) == typeid(T))
+-		return static_cast<const T&>(node);
+-	return dynamic_cast<const T&>(node);
++	const JsonValue *raw = node.get();
++	if (&typeid(*raw) == &typeid(T))
++		return *static_cast<const T*>(raw);
++	// The caller owns the node. Preserve the original checked conversion
++	// and TC_AutoPtrNull_Exception for application-defined types.
++	return *TC_AutoPtr<T>::dynamicCast(node);
+ }
+ 
+ template<class Output>
+@@ -1048,19 +1061,19 @@
+ 	switch(p->getType())
+ 	{
+ 		case eJsonTypeString :
+-			writeString(nodeAs<JsonValueString>(*p).value, ostr);
++			writeString(nodeAs<JsonValueString>(p).value, ostr);
+ 			break;
+ 		case eJsonTypeNum:
+-			writeNum(nodeAs<JsonValueNum>(*p), ostr);
++			writeNum(nodeAs<JsonValueNum>(p), ostr);
+ 			break;
+ 		case eJsonTypeObj:
+-			writeObj(nodeAs<JsonValueObj>(*p), ostr, withSpace);
++			writeObj(nodeAs<JsonValueObj>(p), ostr, withSpace);
+ 			break;
+ 		case eJsonTypeArray:
+-		    writeArray(nodeAs<JsonValueArray>(*p), ostr, withSpace);
++		    writeArray(nodeAs<JsonValueArray>(p), ostr, withSpace);
+ 			break;
+ 		case eJsonTypeBoolean:
+-			writeBoolean(nodeAs<JsonValueBoolean>(*p), ostr);
++			writeBoolean(nodeAs<JsonValueBoolean>(p), ostr);
+ 			break;
+         case eJsonTypeNull:
+             ostr += "null";
+@@ -1075,9 +1088,20 @@
+ 
+ void TC_Json::writeValue(const JsonValuePtr &p, vector<char> &buf, bool withSpace)
+ {
+-	buf.clear();
++	// Stage after the previous contents so a failed write preserves them.
++	const size_t old = buf.size();
+ 	VectorOutput out = {buf};
+-	writeNode(p, out, withSpace);
++	try
++	{
++		writeNode(p, out, withSpace);
++	}
++	catch (...)
++	{
++		buf.resize(old);
++		throw;
++	}
++	if (old)
++		buf.erase(buf.begin(), buf.begin() + old);
+ }
+ 
+ void TC_Json::writeValue(const JsonValuePtr &p, string &out, bool withSpace)
+@@ -1138,7 +1162,7 @@
+ 			JsonValueObjPtr obj = JsonValueObjPtr::dynamicCast(tmp);
+ 			if (obj->value.find(path[i]) == obj->value.end())
+ 			{
+-				JsonValuePtr p = new JsonValueObj();
++				JsonValuePtr p = makeNode<JsonValueObj>();
+ 				obj->value[path[i]] = p;
+ 			}
+ 			tmp = obj->value[path[i]];

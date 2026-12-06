@@ -1,0 +1,444 @@
+--- tc_json.cpp
++++ tc_json.cpp
+@@ -1,13 +1,7 @@
+ ﻿#include "util/tc_json.h"
+ 
+ #include <cmath>
+-#if defined(__linux__) && !defined(__ANDROID__)
+-#include <cstdlib>
+-#include <locale.h>
+-#endif
+ #include <array>
+-#include <type_traits>
+-#include <cstddef>
+ #include <new>
+ #include <locale>
+ 
+@@ -57,10 +51,9 @@
+ // A DLL may be unloaded before worker threads exit. Do not register
+ // thread-local destructors whose code would then be unmapped. MinGW
+ // also uses this path to avoid re-entering emulated TLS at thread exit.
+-
++static void beginDocument() {}
+ template<class T> static T *makeNode() { return new T(); }
+ void JsonValue::releaseNode() { delete this; }
+-static void beginDocument() {}
+ #else
+ namespace
+ {
+@@ -68,6 +61,23 @@
+ // destructors and may outlive the parser or be released on another thread.
+ struct FreeBlock { FreeBlock *next; };
+ 
++template<class T> struct Bin
++{
++	FreeBlock *head = nullptr;
++	size_t count = 0;
++	size_t unused = 0;
++
++	void discard()
++	{
++		auto *block = head;
++		head = block->next;
++		--count;
++		::operator delete(block);
++	}
++
++	~Bin() { while (head) discard(); }
++};
++
+ struct NodeCache;
+ thread_local NodeCache *activeCache = nullptr;
+ thread_local bool cacheDestroyed = false;
+@@ -75,54 +85,34 @@
+ #ifndef TARS_JSON_CACHE_KIB
+ #define TARS_JSON_CACHE_KIB 384
+ #endif
+-struct NodeCache
++struct NodeCache : Bin<JsonValueNum>, Bin<JsonValueString>, Bin<JsonValueBoolean>,
++                   Bin<JsonValueObj>, Bin<JsonValueArray>, Bin<JsonValueNull>
+ {
+ 	static constexpr size_t maxBytes = size_t(TARS_JSON_CACHE_KIB) * 1024;
+-	// Ordinary new supplies fundamental alignment. Equal-sized built-in
+-	// nodes can share storage after the previous object's lifetime ends.
+-	using Largest = std::aligned_union<0, JsonValueNum, JsonValueString,
+-		JsonValueBoolean, JsonValueObj, JsonValueArray, JsonValueNull>::type;
+-	static constexpr size_t slots = sizeof(Largest) / alignof(FreeBlock) + 1;
+-	struct Bin
+-	{
+-		FreeBlock *head = nullptr;
+-		size_t count = 0;
+-		size_t unused = 0;
+-		size_t previous = 0;
+-
+-		void *pop()
+-		{
+-			auto *block = head;
+-			head = block->next;
+-			unused = std::min(unused, --count);
+-			return block;
+-		}
+-		~Bin() { while (head) ::operator delete(pop()); }
+-	};
+-	Bin bins[slots];
+ 	size_t cachedBytes = 0;
+ 	bool full = false;
+ 
+-	template<class T> Bin &bin()
++	// The lowest free count during the last document is the surplus.
++	// Under pressure return only that many blocks to the allocator.
++	template<class T> void finish()
+ 	{
+-		static_assert(alignof(T) <= alignof(std::max_align_t), "over-aligned node");
+-		static_assert(sizeof(T) % alignof(FreeBlock) == 0, "invalid node size");
+-		return bins[sizeof(T) / alignof(FreeBlock)];
++		Bin<T> &bin = *this;
++		if (full)
++		{
++			cachedBytes -= bin.unused * sizeof(T);
++			for (size_t n = bin.unused; n; --n) bin.discard();
++		}
++		bin.unused = bin.count;
+ 	}
+ 
+-	// Under pressure release only blocks that stayed idle across two documents.
+-	// Alternating document shapes can then reuse both sets of blocks.
+ 	void advance()
+ 	{
+-		for (size_t i = 1; i < slots; ++i)
+-		{
+-			auto &b = bins[i];
+-			const size_t trim = full ? std::min(b.previous, b.unused) : 0;
+-			b.previous = b.unused - trim;
+-			cachedBytes -= trim * i * alignof(FreeBlock);
+-			for (size_t n = trim; n; --n) ::operator delete(b.pop());
+-			b.unused = b.count;
+-		}
++		finish<JsonValueNum>();
++		finish<JsonValueString>();
++		finish<JsonValueBoolean>();
++		finish<JsonValueObj>();
++		finish<JsonValueArray>();
++		finish<JsonValueNull>();
+ 		full = false;
+ 	}
+ 
+@@ -149,9 +139,13 @@
+ 		(void)cache;
+ 	}
+ 	if (!activeCache) return new T();
+-	auto &bin = activeCache->bin<T>();
+-	if (!bin.head) return new T();
+-	auto *block = bin.pop();
++	Bin<T> *bin = activeCache;
++	if (!bin->head)
++		return new T();
++	auto *block = bin->head;
++	bin->head = block->next;
++	--bin->count;
++	if (bin->count < bin->unused) bin->unused = bin->count;
+ 	activeCache->cachedBytes -= size;
+ 	try { return ::new (block) T(); }
+ 	catch (...) { ::operator delete(block); throw; }
+@@ -162,15 +156,15 @@
+ 	// Only exact built-in types reach here. External subclasses always use
+ 	// their virtual destructor and their own deallocation function.
+ 	node->~T();
++	Bin<T> *bin = activeCache;
+ 	if (sizeof(T) > NodeCache::maxBytes - activeCache->cachedBytes)
+ 	{
+ 		activeCache->full = true;
+ 		::operator delete(node);
+ 		return;
+ 	}
+-	auto &bin = activeCache->bin<T>();
+-	bin.head = ::new (node) FreeBlock{bin.head};
+-	++bin.count;
++	++bin->count;
++	bin->head = ::new (node) FreeBlock{bin->head};
+ 	activeCache->cachedBytes += sizeof(T);
+ }
+ 
+@@ -580,16 +574,21 @@
+ 		const unsigned d = *it++ - '0';
+ 		if (magnitude > limit / 10 || (magnitude == limit / 10 && d > limit % 10))
+ 			overflow = true;
+-		if (!overflow) magnitude = magnitude * 10 + d;
++		magnitude = magnitude * 10 + d;
+ 	} while (it != end && digit(*it));
+ 
+-	const char *point = it;
+ 	const bool decimal = it != end && *it == '.';
++	double fraction = 0;
+ 	if (decimal)
+ 	{
+ 		++it;
+ 		if (it == end || !digit(*it)) throw invalid();
+-		do { ++it; } while (it != end && digit(*it));
++		double scale = 0.1;
++		do
++		{
++			fraction += scale * (*it++ - '0');
++			scale *= 0.1;
++		} while (it != end && digit(*it));
+ 	}
+ 	const bool exponent = it != end && (*it == 'e' || *it == 'E');
+ 	if (exponent)
+@@ -614,45 +613,22 @@
+ 		return owner;
+ 	}
+ 
+-	// With at most 15 digits both operands are exact doubles. A single
+-	// division rounds once, including for negative values and signed zero.
+-	if (decimal && !exponent && it - start - negative <= 16)
+-	{
+-		uint64_t divisor = 1;
+-		for (const char *d = point + 1; d != it; ++d)
+-		{
+-			magnitude = magnitude * 10 + (*d - '0');
+-			divisor *= 10;
+-		}
+-		p->value = (negative ? -double(magnitude) : double(magnitude)) / double(divisor);
+-		p->lvalue = JsonValueNum::integerPart(p->value);
+-		return owner;
+-	}
+-
+-	// Longer decimals and exponents need the complete token.
+-#if defined(__linux__) && !defined(__ANDROID__)
+-	struct NumericLocale
+-	{
+-		locale_t value = newlocale(LC_NUMERIC_MASK, "C", nullptr);
+-		~NumericLocale() { if (value) freelocale(value); }
+-	};
+-	static const NumericLocale locale;
+-	char token[128];
+-	if (locale.value && size_t(it - start) < sizeof(token))
+-	{
+-		std::memcpy(token, start, it - start);
+-		token[it - start] = 0;
+-		p->value = strtod_l(token, nullptr, locale.value);
+-		if (!std::isfinite(p->value)) throw invalid();
+-	}
+-	else
+-#endif
++	if (exponent || overflow)
+ 	{
++		// Rare forms need the entire token, including very large exponents.
++		// Use the classic locale even when the process decimal separator is ','.
+ 		std::istringstream input(string(start, it));
+ 		input.imbue(std::locale::classic());
+ 		if (!(input >> p->value) || !std::isfinite(p->value)) throw invalid();
+ 	}
+-	p->lvalue = JsonValueNum::integerPart(p->value);
++	else
++	{
++		p->value = static_cast<double>(magnitude) + fraction;
++		if (negative) p->value = -p->value;
++	}
++	// double(INT64_MAX) rounds up to 2^63. Never cast that value to int64_t.
++	p->lvalue = p->value >= -double(INT64_MIN) ? INT64_MAX :
++		p->value <= double(INT64_MIN) ? INT64_MIN : static_cast<int64_t>(p->value);
+ 	return owner;
+ }
+ 
+@@ -774,7 +750,6 @@
+ struct VectorOutput
+ {
+ 	vector<char>& buf;
+-	bool plainStrings;
+ 
+ 	void append(const char *data, size_t size)
+ 	{
+@@ -879,24 +854,8 @@
+ 	return sizes;
+ }
+ 
+-struct StringSize
+-{
+-	size_t bytes;
+-	size_t limit;
+-	bool plainStrings;
+-
+-	void append(const char *, size_t n)
+-	{
+-		if (n > limit - bytes) throw std::length_error("JSON too large");
+-		bytes += n;
+-	}
+-	void push_back(char) { append(nullptr, 1); }
+-	void operator+=(const char *s) { append(s, std::strlen(s)); }
+-	void operator+=(const string &s) { append(s.data(), s.size()); }
+-};
+-
+ template<class Output>
+-void writeEscapedString(const string &s, Output &ostr)
++void writeString(const string &s, Output &ostr)
+ {
+ 	const auto &escapeExtra = escapeSizes();
+ 	ostr.push_back('"');
+@@ -986,27 +945,6 @@
+ 	ostr.push_back('"');
+ }
+ 
+-void writeString(const string &s, string &out)
+-{
+-	writeEscapedString(s, out);
+-}
+-
+-void writeString(const string &s, StringSize &out)
+-{
+-	const size_t start = out.bytes;
+-	writeEscapedString(s, out);
+-	if (out.bytes - start - 2 != s.size()) out.plainStrings = false;
+-}
+-
+-void writeString(const string &s, VectorOutput &out)
+-{
+-	if (!out.plainStrings) return writeEscapedString(s, out);
+-	// The sizing pass already checked every byte.
+-	out.push_back('"');
+-	out.append(s.data(), s.size());
+-	out.push_back('"');
+-}
+-
+ template<class Output>
+ void writeNum(const JsonValueNum &p, Output& ostr)
+ {
+@@ -1073,8 +1011,7 @@
+ 	return bytes;
+ }
+ 
+-template<class Buffer>
+-void reserveStrings(const JsonValueArray &array, Buffer &out)
++void reserveStrings(const JsonValueArray &array, string &out)
+ {
+ 	if ((out.capacity() - out.size()) / 3 >= array.value.size()) return;
+ 	const size_t bytes = stringArrayBytes(array);
+@@ -1082,12 +1019,7 @@
+ 		out.reserve(out.size() + bytes);
+ }
+ 
+-void reserveStrings(const JsonValueArray &, StringSize &) {}
+-
+-void reserveStrings(const JsonValueArray &array, VectorOutput &out)
+-{
+-	reserveStrings(array, out.buf);
+-}
++void reserveStrings(const JsonValueArray &, VectorOutput &) {}
+ 
+ template<class Output>
+ void writeArray(const JsonValueArray &p, Output& ostr, bool withSpace, size_t prefix)
+@@ -1171,54 +1103,61 @@
+ }
+ 
+ 
+-// Only exact built-in strings and flat arrays of them are guaranteed
+-// not to allocate or invoke application code after the exact reserve.
+-bool canReplaceInPlace(const JsonValue *node)
+-{
+-	if (!node) return false;
+-	if (typeid(*node) == typeid(JsonValueString)) return true;
+-	if (typeid(*node) != typeid(JsonValueArray)) return false;
+-	for (const auto &item : static_cast<const JsonValueArray *>(node)->value)
+-		if (!item || typeid(*item.get()) != typeid(JsonValueString)) return false;
+-	return true;
+-}
+-
+ }
+ 
+ void TC_Json::writeValue(const JsonValuePtr &p, vector<char> &buf, bool withSpace)
+ {
+ 	const size_t old = buf.size();
+-	if (old)
+-	{
+-		if ((buf.capacity() - old < old || old >= 65536) &&
+-		    canReplaceInPlace(p.get()))
++	const size_t spare = buf.capacity() - old;
++	const size_t threshold = 64 * 1024;
++	if (old >= threshold && spare < old)
++	{
++		const JsonValue *node = p.get();
++		size_t bytes = 0;
++		bool records = false;
++		if (node && typeid(*node) == typeid(JsonValueString))
++		{
++			const string &text = static_cast<const JsonValueString*>(node)->value;
++			bytes = text.size() + 2;
++			// A much larger previous result may indicate dense escaping.
++			// Measure it before reserving. A shrinking plain string stays small.
++			if (bytes >= threshold && old > bytes && old - bytes > bytes / 32)
++			{
++				const auto &extra = escapeSizes();
++				for (unsigned char c : text)
++				{
++					if (bytes > buf.max_size() - extra[c]) throw std::length_error("JSON too large");
++					bytes += extra[c];
++				}
++			}
++		}
++		else if (node && typeid(*node) == typeid(JsonValueArray))
+ 		{
+-			StringSize size = {0, buf.max_size(), true};
+-			writeNode(p, size, withSpace);
+-			buf.reserve(size.bytes);
+-			buf.clear();
+-			VectorOutput out = {buf, size.plainStrings};
+-			writeNode(p, out, withSpace);
+-			return;
++			const auto &array = *static_cast<const JsonValueArray*>(node);
++			bytes = stringArrayBytes(array);
++			// Repeated record arrays benefit from growing the reusable tail once.
++			records = !bytes && array.value.size() >= old / 256;
+ 		}
+-
+-		// A nearly full large buffer may be followed by a tiny document.
+-		// Avoid growing it just to preserve the old bytes during serialization.
+-		if (old >= 65536 && buf.capacity() - old < 4096)
++		if (bytes >= threshold && spare < bytes)
+ 		{
+ 			vector<char> next;
+-			VectorOutput out = {next, false};
++			const size_t slack = std::min<size_t>(bytes / 32, 32768);
++			next.reserve(bytes <= next.max_size() - slack ? bytes + slack : bytes);
++			VectorOutput out = {next};
+ 			writeNode(p, out, withSpace);
+-			if (next.capacity() <= buf.capacity())
+-				buf.assign(next.begin(), next.end());
+-			else
+-				buf.swap(next);
++			buf.swap(next);
++			return;
++		}
++		if (!records && bytes < threshold && spare < old / 4)
++		{
++			const string next = writeValue(p, withSpace);
++			buf.assign(next.begin(), next.end());
+ 			return;
+ 		}
+ 	}
+ 
+ 	// Reuse capacity and roll back any partial suffix.
+-	VectorOutput out = {buf, false};
++	VectorOutput out = {buf};
+ 	try
+ 	{
+ 		writeNode(p, out, withSpace);
+--- util/tc_json.h
++++ util/tc_json.h
+@@ -132,16 +132,8 @@
+  */
+ class UTIL_DLL_API JsonValueNum : public JsonValue
+ {
+-	friend class TC_Json;
+-	static int64_t integerPart(double d)
+-	{
+-		if (d != d) return 0;
+-		if (d >= -double(INT64_MIN)) return INT64_MAX;
+-		if (d <= double(INT64_MIN)) return INT64_MIN;
+-		return static_cast<int64_t>(d);
+-	}
+ public:
+-	JsonValueNum(double d,bool isInt=false):value(d),lvalue(integerPart(d)),isInt(isInt)
++	JsonValueNum(double d,bool isInt=false):value(d),lvalue(d),isInt(isInt)
+ 	{
+ 	}
+ 	JsonValueNum(int64_t d,bool isInt=true):value(d), lvalue(d),isInt(isInt)

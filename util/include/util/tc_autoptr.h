@@ -18,6 +18,8 @@
 #include "util/tc_ex.h"
 #include "util/tc_platform.h"
 #include <atomic>
+#include <type_traits>
+#include <utility>
 #include <typeinfo> 
 
 namespace tars
@@ -71,11 +73,8 @@ public:
      */
     void decRef()
     {
-        if((--_atomic) == 0 && !_bNoDelete)
-        {
-            _bNoDelete = true;
+        if (releaseLastReference())
             delete this;
-        }
     }
 
     /**
@@ -97,6 +96,14 @@ public:
     void setNoDelete(bool b)  { _bNoDelete = b; }
 
 protected:
+    bool releaseLastReference()
+    {
+        if (--_atomic != 0 || _bNoDelete)
+            return false;
+        _bNoDelete = true;
+        return true;
+    }
+
 
     /**
      * @brief Constructor
@@ -212,6 +219,32 @@ public:
         {
             _ptr->incRef();
         }
+    }
+
+    TC_AutoPtr(TC_AutoPtr&& r) noexcept : _ptr(r._ptr)
+    {
+        r._ptr = nullptr;
+    }
+
+    template<class Y, typename std::enable_if<std::is_convertible<Y*, T*>::value, int>::type = 0>
+    TC_AutoPtr(TC_AutoPtr<Y>&& r) noexcept : _ptr(r._ptr)
+    {
+        r._ptr = nullptr;
+    }
+
+    TC_AutoPtr& operator=(TC_AutoPtr&& r) noexcept
+    {
+        // Detach before releasing the old owner, which may contain r.
+        TC_AutoPtr(std::move(r)).swap(*this);
+        return *this;
+    }
+
+    template<class Y>
+    typename std::enable_if<std::is_convertible<Y*, T*>::value, TC_AutoPtr&>::type
+    operator=(TC_AutoPtr<Y>&& r) noexcept
+    {
+        TC_AutoPtr(std::move(r)).swap(*this);
+        return *this;
     }
 
     /**

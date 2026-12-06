@@ -1,0 +1,204 @@
+--- a/util/src/tc_json.cpp
++++ b/util/src/tc_json.cpp
+@@ -62,15 +62,16 @@
+ template<class T> struct Bin
+ {
+ 	FreeBlock *head = nullptr;
+-	~Bin()
++	bool recent = false;
++
++	void discard()
+ 	{
+-		while (head)
+-		{
+-			auto *block = head;
+-			head = block->next;
+-			::operator delete(block);
+-		}
++		auto *block = head;
++		head = block->next;
++		::operator delete(block);
+ 	}
++
++	~Bin() { while (head) discard(); }
+ };
+ 
+ struct NodeCache;
+@@ -85,6 +86,38 @@
+ {
+ 	static constexpr size_t maxBytes = size_t(TARS_JSON_CACHE_KIB) * 1024;
+ 	size_t cachedBytes = 0;
++	unsigned pressureCount = 0;
++
++	// Only scan on sustained pressure. Keep recently used bins and bound
++	// the number of frees per scan, even after a very large document.
++	template<class T> void trim()
++	{
++		Bin<T> &bin = *this;
++		if (!bin.recent)
++		{
++			for (unsigned n = 0; n < 128 && bin.head; ++n)
++			{
++				bin.discard();
++				cachedBytes -= sizeof(T);
++			}
++		}
++		bin.recent = false;
++	}
++
++	bool makeRoom(size_t size)
++	{
++		if (size <= maxBytes - cachedBytes) return true;
++		if (++pressureCount < 32) return false;
++		pressureCount = 0;
++		trim<JsonValueNum>();
++		trim<JsonValueString>();
++		trim<JsonValueBoolean>();
++		trim<JsonValueObj>();
++		trim<JsonValueArray>();
++		trim<JsonValueNull>();
++		return size <= maxBytes - cachedBytes;
++	}
++
+ 	NodeCache() { activeCache = this; }
+ 	~NodeCache()
+ 	{
+@@ -102,9 +135,11 @@
+ 		static thread_local NodeCache cache;
+ 		(void)cache;
+ 	}
++	if (!activeCache) return new T();
+ 	Bin<T> *bin = activeCache;
+-	if (!bin || !bin->head)
++	if (!bin->head)
+ 		return new T();
++	bin->recent = true;
+ 	auto *block = bin->head;
+ 	bin->head = block->next;
+ 	activeCache->cachedBytes -= size;
+@@ -117,19 +152,20 @@
+ 	// Only exact built-in types reach here. External subclasses always use
+ 	// their virtual destructor and their own deallocation function.
+ 	node->~T();
+-	if (sizeof(T) > NodeCache::maxBytes - activeCache->cachedBytes)
++	Bin<T> *bin = activeCache;
++	bin->recent = true;
++	if (!activeCache->makeRoom(sizeof(T)))
+ 	{
+ 		::operator delete(node);
+ 		return;
+ 	}
+-	Bin<T> *bin = activeCache;
+ 	bin->head = ::new (node) FreeBlock{bin->head};
+ 	activeCache->cachedBytes += sizeof(T);
+ }
+ 
+ void JsonValue::releaseNode()
+ {
+-	if (activeCache && activeCache->cachedBytes < NodeCache::maxBytes)
++	if (activeCache)
+ 	{
+ 		// A different RTTI address across DSOs simply bypasses the cache.
+ 		const std::type_info *type = &typeid(*this);
+@@ -984,28 +1020,30 @@
+ 	ostr.push_back('}');
+ }
+ 
+-// Large string arrays can otherwise repeatedly grow and copy the output.
+-// Count actual payload bytes, without extrapolating from a single large item.
+-void reserveStrings(const JsonValueArray &array, string &out)
++// Estimate from the current payload. Escapes can still grow the result.
++size_t stringArrayBytes(const JsonValueArray &array)
+ {
+-	if (array.value.size() < 32 || (out.capacity() - out.size()) / 3 >= array.value.size())
+-		return;
++	if (array.value.size() < 32) return 0;
+ 	const auto *first = dynamic_cast<const JsonValueString*>(array.value.front().get());
+-	if (!first || first->value.size() < 64)
+-		return;
+-	size_t bytes = out.size();
++	if (!first || first->value.size() < 64) return 0;
++	size_t bytes = 1;
+ 	for (const auto &item : array.value)
+ 	{
+ 		const JsonValue *node = item.get();
+-		if (!node || typeid(*node) != typeid(JsonValueString))
+-			return;
++		if (!node || typeid(*node) != typeid(JsonValueString)) return 0;
+ 		const size_t length = static_cast<const JsonValueString&>(*node).value.size();
+-		if (out.max_size() - bytes < 3 || length > out.max_size() - bytes - 3)
+-			return;
++		if (length > SIZE_MAX - 3 || bytes > SIZE_MAX - 3 - length) return 0;
+ 		bytes += length + 3;
+ 	}
+-	if (bytes < out.max_size() && bytes + 1 > out.capacity())
+-		out.reserve(bytes + 1);
++	return bytes;
++}
++
++void reserveStrings(const JsonValueArray &array, string &out)
++{
++	if ((out.capacity() - out.size()) / 3 >= array.value.size()) return;
++	const size_t bytes = stringArrayBytes(array);
++	if (bytes > out.capacity() - out.size() && bytes <= out.max_size() - out.size())
++		out.reserve(out.size() + bytes);
+ }
+ 
+ void reserveStrings(const JsonValueArray &, VectorOutput &) {}
+@@ -1088,25 +1126,43 @@
+ 
+ void TC_Json::writeValue(const JsonValuePtr &p, vector<char> &buf, bool withSpace)
+ {
+-	// Moving a large result over the old prefix costs more than staging
+-	// separately. Use the previous length as a hint for repeated writes.
+-	const size_t swapThreshold = 64 * 1024;
++	// Only stage large text when the current payload justifies it. The old
++	// length alone can be orders of magnitude larger than the new result.
+ 	const size_t old = buf.size();
+-	if (old >= swapThreshold)
++	const size_t threshold = 64 * 1024;
++	if (old >= threshold)
+ 	{
+-		vector<char> next;
+-		next.reserve(old);
+-		VectorOutput out = {next};
+-		writeNode(p, out, withSpace);
+-		if (next.size() >= swapThreshold)
++		const JsonValue *node = p.get();
++		size_t bytes = 0;
++		if (node && typeid(*node) == typeid(JsonValueString))
++			bytes = static_cast<const JsonValueString*>(node)->value.size() + 2;
++		else if (node && typeid(*node) == typeid(JsonValueArray))
++			bytes = stringArrayBytes(*static_cast<const JsonValueArray*>(node));
++		if (bytes >= threshold)
++		{
++			vector<char> next;
++			// Leave modest room for spaces and escapes, bounded for very large inputs.
++			const size_t extra = std::min<size_t>(bytes / 32, 32768);
++			next.reserve(bytes <= next.max_size() - extra ? bytes + extra : bytes);
++			VectorOutput out = {next};
++			writeNode(p, out, withSpace);
+ 			buf.swap(next);
+-		else
+-			// Keep capacity when alternating large and small documents.
++			return;
++		}
++		// Reuse the tail when it can absorb at least a quarter of the old
++		// length. Otherwise a tiny replacement could double a huge buffer.
++		if (buf.capacity() - old < old / 4)
++		{
++			const string next = writeValue(p, withSpace);
++			// Allow the next similar document to be staged in place.
++			if (next.size() >= threshold && next.size() <= buf.max_size() / 2)
++				buf.reserve(next.size() * 2);
+ 			buf.assign(next.begin(), next.end());
+-		return;
++			return;
++		}
+ 	}
+ 
+-	// Small and empty outputs reuse capacity. Roll back any partial suffix.
++	// Reuse capacity and roll back any partial suffix.
+ 	VectorOutput out = {buf};
+ 	try
+ 	{
