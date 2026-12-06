@@ -162,10 +162,18 @@ int HelloImp::testPushRegister(const string &msg, CurrentPtr current)
 }
 
 set<int32_t> HelloImp::_current;
+std::mutex HelloImp::_connectionMutex;
+
+size_t HelloImp::connectionCount()
+{
+    std::lock_guard<std::mutex> lock(_connectionMutex);
+    return _current.size();
+}
 
 int HelloImp::testClose(CurrentPtr current)
 {
 //    LOG_CONSOLE_DEBUG << endl;
+    std::lock_guard<std::mutex> lock(_connectionMutex);
     _current.insert(current->getUId());
     return 0;
 }
@@ -173,6 +181,7 @@ int HelloImp::testClose(CurrentPtr current)
 int HelloImp::doClose(CurrentPtr current)
 {
 //    LOG_CONSOLE_DEBUG << endl;
+    std::lock_guard<std::mutex> lock(_connectionMutex);
     _current.erase(current->getUId());
     return 0;
 }

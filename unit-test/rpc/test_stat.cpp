@@ -2,7 +2,7 @@
 #include "mock/StatData.h"
 #include "mock/TarsMockUtil.h"
 
-int getStatCount(const StatDataList &data, const string &interfaceName = "")
+int getStatCount(const StatDataList &data, const string &module)
 {
     int sum = 0;
 
@@ -10,7 +10,7 @@ int getStatCount(const StatDataList &data, const string &interfaceName = "")
     {
         for (const auto &entry : report)
         {
-            if (!interfaceName.empty() && entry.first.interfaceName != interfaceName)
+            if (entry.first.interfaceName != "testHello" || entry.first.masterName.find(module + "@") != 0)
             {
                 continue;
             }
@@ -22,18 +22,18 @@ int getStatCount(const StatDataList &data, const string &interfaceName = "")
     return sum;
 }
 
-int getClientTestHelloCount()
+int getClientTestHelloCount(const string &module)
 {
-    return getStatCount(getClientStatData(), "testHello");
+    return getStatCount(getClientStatData(), module);
 }
 
-int waitForClientTestHelloCount(int expected, int baseline, int timeoutMs = 20000)
+int waitForClientTestHelloCount(const string &module, int expected, int baseline, int timeoutMs = 20000)
 {
     const int64_t begin = TNOWMS;
     int current = 0;
     while (TNOWMS - begin < timeoutMs)
     {
-        current = getClientTestHelloCount() - baseline;
+        current = getClientTestHelloCount(module) - baseline;
         if (current >= expected)
         {
             return current;
@@ -53,14 +53,14 @@ int waitForClientTestHelloCount(int expected, int baseline, int timeoutMs = 2000
     return current;
 }
 
-static void verifyStatReport(const HelloPrx &prx, const string &buffer)
+static void verifyStatReport(const HelloPrx &prx, const string &buffer, const string &module)
 {
     const int reportPerRound = 20;
     const int roundCount = 3;
     const int expectedTotal = reportPerRound * roundCount;
 
     clearClientStatData();
-    int statBaseline = getClientTestHelloCount();
+    int statBaseline = getClientTestHelloCount(module);
 
     int totalReport = 0;
     for (int round = 0; round < roundCount; ++round)
@@ -72,7 +72,7 @@ static void verifyStatReport(const HelloPrx &prx, const string &buffer)
         }
         totalReport += reportPerRound;
 
-        int totalRealReport = waitForClientTestHelloCount(totalReport, statBaseline);
+        int totalRealReport = waitForClientTestHelloCount(module, totalReport, statBaseline);
         LOG_CONSOLE_DEBUG << "report:" << reportPerRound
                           << ", totalReport:" << totalReport
                           << ", totalRealReport:" << totalRealReport << endl;
@@ -93,8 +93,10 @@ TEST_F(HelloTest, statReport)
     startServer(hs, CONFIG());
 
     shared_ptr<Communicator> c = getCommunicator();
+    const string module = "stat" + TC_Common::tostr(TNOWMS);
+    c->setProperty("modulename", module);
     HelloPrx prx = getObj<HelloPrx>(c.get(), "HelloAdapter");
-    verifyStatReport(prx, _buffer);
+    verifyStatReport(prx, _buffer, module);
 
     stopServer(hs);
     tarsMockUtil.stopFramework();
@@ -109,9 +111,11 @@ TEST_F(HelloTest, statReportInCoroutine)
     startServer(hs, CONFIG());
 
     shared_ptr<Communicator> c = getCommunicator();
+    const string module = "stat" + TC_Common::tostr(TNOWMS);
+    c->setProperty("modulename", module);
     funcInCoroutine([=]() {
         HelloPrx prx = getObj<HelloPrx>(c.get(), "HelloAdapter");
-        verifyStatReport(prx, _buffer);
+        verifyStatReport(prx, _buffer, module);
     }, true);
 
     stopServer(hs);

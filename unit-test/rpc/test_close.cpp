@@ -121,12 +121,13 @@ TEST_F(HelloTest, prxClose)
     HelloPrx prx = comm->stringToProxy<HelloPrx>(obj);
     prx->testClose();
 
-    EXPECT_EQ(HelloImp::_current.size(), 1);
+    EXPECT_EQ(HelloImp::connectionCount(), 1u);
 
     prx->tars_close();
 
-    TC_Common::msleep(10);
-    EXPECT_EQ(HelloImp::_current.size(), 0);
+    for (int i = 0; i < 200 && HelloImp::connectionCount(); ++i)
+        TC_Common::msleep(10);
+    EXPECT_EQ(HelloImp::connectionCount(), 0u);
 
     stopServer(ws);
 
@@ -144,18 +145,19 @@ TEST_F(HelloTest, prxCloseInCoroutine)
     HelloPrx prx = comm->stringToProxy<HelloPrx>(obj);
     prx->testClose();
 
-    EXPECT_EQ(HelloImp::_current.size(), 1);
+    EXPECT_EQ(HelloImp::connectionCount(), 1u);
 
     funcInCoroutine([&](){
         prx->testClose();
+        EXPECT_EQ(HelloImp::connectionCount(), 2u);
     });
-
-    EXPECT_EQ(HelloImp::_current.size(), 2);
 
     prx->tars_close();
 
-    TC_Common::msleep(100);
-    EXPECT_LE(HelloImp::_current.size(), 2);
+    for (int i = 0; i < 200 && HelloImp::connectionCount(); ++i)
+        for (int i = 0; i < 200 && HelloImp::connectionCount(); ++i)
+        TC_Common::msleep(10);
+    EXPECT_EQ(HelloImp::connectionCount(), 0u);
 
     stopServer(ws);
 

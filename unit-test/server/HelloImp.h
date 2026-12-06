@@ -3,6 +3,7 @@
 
 #include "Hello.h"
 #include <map>
+#include <mutex>
 #include <string>
 #include <vector>
 
@@ -19,6 +20,10 @@ public:
      */
     HelloImp();
 
+    static size_t connectionCount();
+
+private:
+    static std::mutex _connectionMutex;
     static set<int32_t> _current;
 
 public:

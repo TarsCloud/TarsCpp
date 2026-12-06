@@ -243,21 +243,26 @@ TEST_F(HelloTest, winLog)
 	WinServer ws;
 	startServer(ws, WIN_CONFIG());
 
-	string log1 = ServerConfig::Application + FILE_SEP + ServerConfig::ServerName + FILE_SEP + ServerConfig::Application + "." + ServerConfig::ServerName + ".test1.log";
-	string log2 = ServerConfig::Application + FILE_SEP + ServerConfig::ServerName + FILE_SEP + ServerConfig::Application + "." + ServerConfig::ServerName + ".test2.log";
-	TC_File::removeFile(log1, false);
-	TC_File::removeFile(log2, false);
+	// HelloTest initializes the process-wide rolling logger as tars.test.
+	const string prefix = "tars/test/tars.test.";
+	const string marker = "winLog-" + TC_Common::tostr(TNOWMS);
+	TLOGEXDEBUG("test1", marker << endl);
+	TLOGEXDEBUG("test2", marker << endl);
 
-	ASSERT_TRUE(!TC_File::isFileExist(log1));
-	ASSERT_TRUE(!TC_File::isFileExist(log2));
-
-	TLOGEXDEBUG("test1", "test log"<< endl);
-	TLOGEXDEBUG("test2", "test log"<< endl);
-
-	LOG_CONSOLE_DEBUG << log1 << endl;
-	
-	ASSERT_TRUE(TC_File::isFileExist(log1));
-	ASSERT_TRUE(TC_File::isFileExist(log2));
+	// Check this invocation even if the logger already has the files open.
+	for (const string &name : {string("test1"), string("test2")})
+	{
+		const string path = prefix + name + ".log";
+		bool found = false;
+		for (int i = 0; i < 200 && !found; ++i)
+		{
+			if (TC_File::isFileExist(path))
+				found = TC_File::load2str(path).find(marker) != string::npos;
+			if (!found)
+				TC_Common::msleep(10);
+		}
+		EXPECT_TRUE(found) << path;
+	}
 
 	stopServer(ws);
 }
@@ -377,38 +382,36 @@ TEST_F(HelloTest, winServerConfig)
 
     ConfigImp::setConfigFile("test.conf", "test-content");
 
-//    FrameworkServer fs;
-//    startServer(fs, FRAMEWORK_CONFIG());
+    TC_Config offline = WIN_CONFIG();
+    offline.set("/tars/application/server<config>", "TestApp.Missing.ConfigObj");
 
     {
         WinServer ws;
 
-        startServer(ws, WIN_CONFIG(), TC_EpollServer::NET_THREAD_MERGE_HANDLES_THREAD);
+        startServer(ws, offline, TC_EpollServer::NET_THREAD_MERGE_HANDLES_THREAD);
 
         ASSERT_TRUE(!TC_File::isFileExist("./test.conf"));
 
         stopServer(ws);
     }
 
-//    CDbHandle::addActiveEndPoint("tars.tarsmock.ConfigObj", "127.0.0.1", 11003, 1);
     {
         WinServer ws;
 
         startServer(ws, WIN_CONFIG(), TC_EpollServer::NET_THREAD_MERGE_HANDLES_THREAD);
 
-        ASSERT_TRUE(TC_File::isFileExist("./test.conf"));
+        EXPECT_EQ(TC_File::load2str("./test.conf"), "test-content");
 
         stopServer(ws);
     }
 
-    CDbHandle::cleanEndPoint();
 
     {
         WinServer ws;
 
-        startServer(ws, WIN_CONFIG(), TC_EpollServer::NET_THREAD_MERGE_HANDLES_THREAD);
+        startServer(ws, offline, TC_EpollServer::NET_THREAD_MERGE_HANDLES_THREAD);
 
-        ASSERT_TRUE(TC_File::isFileExist("./test.conf"));
+        EXPECT_EQ(TC_File::load2str("./test.conf"), "test-content");
 
         stopServer(ws);
     }
