@@ -18,6 +18,7 @@
 #include "util/tc_http.h"
 #include "util/tc_logger.h"
 #include <cmath>
+#include <limits>
 
 using namespace std;
 
@@ -108,44 +109,35 @@ void TC_NetWorkBuffer::Buffer::expansion(size_t len)
 
 void TC_NetWorkBuffer::Buffer::addBuffer(const char *buff, size_t len)
 {
-	//还没分配空间, 分配空间
-	if(_buffer == NULL)
-	{
-		alloc(len);
-	}
+	if (!len)
+		return;
 
-	//剩余空间长度大于要添加的数据长度, 直接copy即可
-	if(left() >= len)
-	{
-		memcpy((void *)free(), buff, len);
-		_writeIdx += len;
-	}
-	else if(_capacity >= len + length())
-	{
-		//当前数据+要添加的数据 < 总容量, 可以复用当前空间, 不再分配新空间
-		memmove((void *)_buffer, buffer(), length());
-		memcpy((void*)(_buffer + length()), buff, len);
+	const size_t unread = length();
+	if (len > (std::numeric_limits<size_t>::max)() - unread)
+		throw TC_NetWorkBuffer_Exception("Buffer::addBuffer size overflow");
 
-		_writeIdx = length() + len;
+	const size_t required = unread + len;
+	if (!_buffer)
+		alloc(required);
+
+	if (required > _capacity)
+	{
+		char* next = new char[required];
+		if (unread)
+			memcpy(next, buffer(), unread);
+		memcpy(next + unread, buff, len);
+		delete[] _buffer;
+		_buffer = next;
 		_readIdx = 0;
+		_writeIdx = required;
+		_capacity = required;
+		return;
 	}
-	else
-	{
-		//空间容量不够, 得全新分配空间
-		char * p = new char[length() + len];
-		memcpy(p, buffer(), length());
-		memcpy(p + length(), buff, len);
-		if(_buffer)
-		{
-			delete[] _buffer;
-			_buffer = NULL;
-		}
 
-		_buffer 	= p;
-		_readIdx	= 0;
-		_writeIdx 	= length() + len;
-		_capacity 	= _writeIdx;
-	}
+	if (left() < len)
+		compact();
+	memcpy(free(), buff, len);
+	_writeIdx += len;
 }
 
 void TC_NetWorkBuffer::Buffer::replaceBuffer(const char *buff, size_t len)
@@ -181,7 +173,10 @@ void TC_NetWorkBuffer::addBuffer(const shared_ptr<TC_NetWorkBuffer::Buffer> & bu
 {
 	if(buff->empty()) return;
 
-	_bufferList.push_back(buff);
+	if (!_first)
+		_first = buff;
+	else
+		_remaining.push_back(buff);
 	_length += buff->length();
 }
 
@@ -220,45 +215,37 @@ shared_ptr<TC_NetWorkBuffer::Buffer> TC_NetWorkBuffer::getOrCreateBuffer(size_t 
 {
 	assert(minCapacity <= maxCapacity );
 
-	if(_bufferList.empty())
+	if (!_first)
 	{
-		if(!_defaultBuff)
+		// A caller may still hold a block after clearBuffers() or mergeBuffers().
+		if (!_defaultBuff || _defaultBuff.use_count() != 1 || _defaultBuff->capacity() < maxCapacity)
 		{
-			_defaultBuff = std::make_shared<Buffer>();
-			_defaultBuff->alloc(maxCapacity);
+			auto next = std::make_shared<Buffer>();
+			next->alloc(maxCapacity);
+			_defaultBuff = std::move(next);
 		}
 		else
 		{
-//			assert(_defaultBuff->length() == 0);
 			_defaultBuff->clear();
-			_defaultBuff->expansion(maxCapacity);
-
 		}
-
-		_bufferList.push_back(_defaultBuff);
+		_first = _defaultBuff;
+		return _first;
 	}
-	else
+
+	const auto& last = _remaining.empty() ? _first : _remaining.back();
+	if (last->left() >= minCapacity)
+		return last;
+
+	if (last->capacity() - last->length() >= minCapacity && last->length() * 3 < last->capacity())
 	{
-		auto buff = _bufferList.back();
-		if(buff->left() < minCapacity)
-		{
-			//剩余空间太小了, 检查看看是否容量够, 如果够, compact一下
-			if(buff->capacity() - buff->length() >= minCapacity && buff->length() * 3 < buff->capacity())
-			{
-				buff->compact();
-			}
-			else
-			{
-				buff = std::make_shared<Buffer>();
-				buff->alloc(maxCapacity);
-				_bufferList.push_back(buff);
-			}
-		}
+		last->compact();
+		return last;
 	}
 
-	assert(!_bufferList.empty());
-	
-	return _bufferList.back();
+	auto next = std::make_shared<Buffer>();
+	next->alloc(maxCapacity);
+	_remaining.push_back(next);
+	return next;
 }
 
 void TC_NetWorkBuffer::addLength(size_t length)
@@ -273,35 +260,30 @@ void TC_NetWorkBuffer::subLength(size_t length)
 	this->_length -= length;
 }
 
+void TC_NetWorkBuffer::popFront()
+{
+	if (_remaining.empty())
+	{
+		_first.reset();
+		return;
+	}
+	_first = std::move(_remaining.front());
+	_remaining.pop_front();
+}
+
 void TC_NetWorkBuffer::compute()
 {
-	_length = 0;
+	while (_first && _first->empty())
+		popFront();
 
-	while (!_bufferList.empty())
-	{
-		if((*_bufferList.begin())->empty())
-		{
-			_bufferList.erase(_bufferList.begin());
-		}
-		else
-		{
-			break;
-		}
-	}
-
-	for (auto it : _bufferList)
-	{
-		_length += it->length();
-	}
+	_length = _first ? _first->length() : 0;
+	for (const auto& block : _remaining)
+		_length += block->length();
 }
 
 shared_ptr<TC_NetWorkBuffer::Buffer> TC_NetWorkBuffer::getBuffer()
 {
-	if(_bufferList.empty())
-	{
-		return NULL;
-	}
-	return *_bufferList.begin();
+	return _first;
 }
 
 TC_NetWorkBuffer::buffer_iterator TC_NetWorkBuffer::begin() const
@@ -321,16 +303,13 @@ TC_NetWorkBuffer::buffer_iterator TC_NetWorkBuffer::find(const char *str, size_t
 
 void TC_NetWorkBuffer::clearBuffers()
 {
-	_bufferList.clear();
+	_first.reset();
+	_remaining.clear();
 	_length = 0;
 }
 
 bool TC_NetWorkBuffer::empty() const
 {
-//	if(_length == 0 && !_bufferList.empty())
-//	{
-//		assert(_bufferList.empty());
-//	}
 	return _length == 0;
 }
 
@@ -346,58 +325,56 @@ pair<const char*, size_t> TC_NetWorkBuffer::getBufferPointer() const
 		return make_pair((const char*)NULL, 0);
 	}
 
-	auto it = _bufferList.begin();
+	return make_pair(_first->buffer(), _first->length());
+}
 
-	return make_pair((*it)->buffer(), (*it)->length());
+const char* TC_NetWorkBuffer::getContiguousBuffer(size_t offset, size_t length) const
+{
+	if (!length || offset > _length || length > _length - offset)
+		return nullptr;
+
+	const Buffer* block = _first.get();
+	auto it = _remaining.begin();
+	while (offset >= block->length())
+	{
+		offset -= block->length();
+		if (it == _remaining.end())
+			return nullptr;
+		block = (it++)->get();
+	}
+	return length <= block->length() - offset ? block->buffer() + offset : nullptr;
 }
 
 const char * TC_NetWorkBuffer::mergeBuffers()
 {
-	//merge to one buffer
-	if(_bufferList.size() > 1)
+	if (!_remaining.empty())
 	{
-		std::shared_ptr<Buffer> buff = std::make_shared<Buffer>();
-
-		getBuffers(buff);
-
-		std::list<std::shared_ptr<Buffer>> bufferList;
-
-		bufferList.push_back(buff);
-
-		_bufferList.swap(bufferList);
+		auto merged = std::make_shared<Buffer>();
+		getBuffers(merged);
+		_first = std::move(merged);
+		_remaining.clear();
 	}
-
-	assert(_bufferList.size() <= 1);
-
-	if(!_bufferList.empty())
-	{
-		return (*_bufferList.begin())->buffer();
-	}
-
-	return NULL;
+	return _first ? _first->buffer() : nullptr;
 }
 
 size_t TC_NetWorkBuffer::getBuffers(char *buffer, size_t length) const
 {
 	assert(length <= getBufferLength());
+	if (!length)
+		return 0;
 
-	auto it = _bufferList.begin();
-
-	size_t left = length;
-	size_t pos = 0;
-
-	while(it != _bufferList.end() && left != 0)
+	size_t pos = min(length, _first->length());
+	if (pos)
+		memcpy(buffer, _first->buffer(), pos);
+	for (const auto& block : _remaining)
 	{
-		size_t len = min(left, (*it)->length());
-
-		memcpy(buffer + pos, (*it)->buffer(), len);
-
-		left -= len;
-		pos += len;
-
-		++it;
+		if (pos == length)
+			break;
+		const size_t n = min(length - pos, block->length());
+		if (n)
+			memcpy(buffer + pos, block->buffer(), n);
+		pos += n;
 	}
-
 	return pos;
 }
 
@@ -432,77 +409,69 @@ void TC_NetWorkBuffer::getBuffers(shared_ptr<Buffer> &buff) const
 	buff->addWriteIdx(_length);
 }
 
-bool TC_NetWorkBuffer::getHeader(size_t len, std::string &buffer) const
+template<typename Container>
+bool TC_NetWorkBuffer::copyHeader(size_t len, Container& buffer) const
 {
-	if(getBufferLength() < len)
+	if (_length < len)
 		return false;
-
-	buffer.clear();
-
-	if(len == 0)
+	if (!len)
 	{
+		buffer.clear();
 		return true;
 	}
 
-	buffer.resize(len);
+	// Copy directly into the destination without first zero-filling it.
+	const auto& first = _first;
+	if (first->length() >= len)
+	{
+		buffer.assign(first->buffer(), first->buffer() + len);
+		return true;
+	}
 
-	getBuffers(&buffer[0], len);
-
+	buffer.clear();
+	buffer.reserve(len);
+	if (!first->empty())
+	{
+		buffer.insert(buffer.end(), first->buffer(), first->buffer() + first->length());
+		len -= first->length();
+	}
+	for (const auto& block : _remaining)
+	{
+		const size_t n = min(len, block->length());
+		if (!n)
+			continue;
+		buffer.insert(buffer.end(), block->buffer(), block->buffer() + n);
+		len -= n;
+		if (!len)
+			break;
+	}
 	return true;
+}
+
+bool TC_NetWorkBuffer::getHeader(size_t len, std::string &buffer) const
+{
+	return copyHeader(len, buffer);
 }
 
 bool TC_NetWorkBuffer::getHeader(size_t len, std::vector<char> &buffer) const
 {
-	if(getBufferLength() < len)
-		return false;
-
-	buffer.clear();
-
-	if(len == 0)
-	{
-		return true;
-	}
-
-	buffer.resize(len);
-
-	getBuffers(&buffer[0], len);
-
-	return true;
+	return copyHeader(len, buffer);
 }
 
 bool TC_NetWorkBuffer::moveHeader(size_t len)
 {
-	if(getBufferLength() < len)
+	if (_length < len)
 		return false;
 
-	if(len == 0)
-		return true;
-
-	auto it = _bufferList.begin();
-
-//    assert(it->size() >= _pos);
-
-	size_t left = (*it)->length();
-
-	if(left > len)
+	while (len)
 	{
-		(*it)->addReadIdx(len);
-		_length -= len;
-	}
-	else if(left == len)
-	{
-		(*it)->addReadIdx(len);
-		_length -= len;
-		_bufferList.erase(it);
-	}
-	else
-	{
-		(*it)->addReadIdx(left);
-		_length -= left;
-
-		_bufferList.erase(it);
-
-		return moveHeader(len - left);
+		const auto& block = _first;
+		const size_t n = min(len, min(block->length(), size_t(UINT32_MAX)));
+		block->addReadIdx(static_cast<uint32_t>(n));
+		_length -= n;
+		len -= n;
+		if (block->empty())
+			popFront();
 	}
 	return true;
 }

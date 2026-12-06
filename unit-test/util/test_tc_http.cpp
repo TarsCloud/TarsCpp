@@ -912,3 +912,63 @@ TEST_F(UtilHttpTest, testBaidus)   //此时使用的是TEST_F宏
 	ASSERT_TRUE(stHttpRsp.getContentLength() == stHttpRsp.getContent().length());
 }
 #endif
+TEST_F(UtilHttpTest, fragmentedContentLength)
+{
+    const string wire = "POST / HTTP/1.1\r\nHost: localhost\r\ncontent-length: 5\r\n\r\n" + string("a\0bcd", 5);
+    for (size_t split = 1; split < wire.size(); ++split)
+    {
+        TC_NetWorkBuffer buf(nullptr);
+        buf.addBuffer(make_shared<TC_NetWorkBuffer::Buffer>(wire.data(), split));
+        ASSERT_FALSE(TC_HttpRequest::checkRequest(buf)) << split;
+        buf.addBuffer(make_shared<TC_NetWorkBuffer::Buffer>(wire.data()+split, wire.size()-split-1));
+        ASSERT_FALSE(TC_HttpRequest::checkRequest(buf)) << split;
+        buf.addBuffer(make_shared<TC_NetWorkBuffer::Buffer>("d", 1));
+        ASSERT_TRUE(TC_HttpRequest::checkRequest(buf)) << split;
+        EXPECT_EQ(split, buf.getBufferPointer().second);
+        EXPECT_EQ(wire, buf.getBuffersString());
+    }
+}
+
+TEST_F(UtilHttpTest, fragmentedChunked)
+{
+    TC_NetWorkBuffer buf(nullptr);
+    buf.addBuffer("POST / HTTP/1.1\r\nTransfer-Encoding: chunked\r\n\r");
+    buf.addBuffer(make_shared<TC_NetWorkBuffer::Buffer>("\n3\r\nabc\r\n", 9));
+    EXPECT_FALSE(TC_HttpRequest::checkRequest(buf));
+    buf.addBuffer("0\r\n\r\n");
+    EXPECT_TRUE(TC_HttpRequest::checkRequest(buf));
+}
+
+TEST_F(UtilHttpTest, reuseVectorWithBinaryBody)
+{
+    const string body("x\0y", 3);
+    vector<char> out(1024, 'z');
+    TC_HttpRequest req;
+    req.setPostRequest("http://localhost/upload", body);
+    req.encode(out);
+    EXPECT_EQ(req.encode(), string(out.begin(), out.end()));
+    req.setGetRequest("http://localhost/");
+    req.encode(out);
+    EXPECT_EQ(req.encode(), string(out.begin(), out.end()));
+    TC_HttpResponse rsp;
+    rsp.setResponse(200, "OK", body);
+    rsp.encode(out);
+    EXPECT_EQ(rsp.encode(), string(out.begin(), out.end()));
+}
+
+TEST_F(UtilHttpTest, oneByteBlocksAndRepeatedChecks)
+{
+    const string wire = "POST / HTTP/1.1\r\nContent-Length: 003  \r\n\r\nabc";
+    TC_NetWorkBuffer buf(nullptr);
+    EXPECT_FALSE(TC_HttpRequest::checkRequest(buf));
+    for (size_t i = 0; i < wire.size(); ++i)
+    {
+        buf.addBuffer(make_shared<TC_NetWorkBuffer::Buffer>(&wire[i], 1));
+        EXPECT_EQ(i + 1 == wire.size(), TC_HttpRequest::checkRequest(buf)) << i;
+    }
+    EXPECT_TRUE(TC_HttpRequest::checkRequest(buf));
+    EXPECT_EQ(wire, buf.getBuffersString());
+    buf.clearBuffers();
+    buf.addBuffer("GET / HTTP/1.1\r\n\r\n");
+    EXPECT_TRUE(TC_HttpRequest::checkRequest(buf));
+}

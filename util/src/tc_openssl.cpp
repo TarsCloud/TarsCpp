@@ -199,23 +199,25 @@ int TC_OpenSSL::read(const void* data, size_t size, TC_NetWorkBuffer &out)
 
 void TC_OpenSSL::getMemData(BIO* bio, TC_NetWorkBuffer& buf)
 {
-	while (true)
+	// A memory BIO has an exact pending count and no concurrent producer.
+	// Other BIO types may have readable data even when pending returns zero.
+	const bool memory = BIO_method_type(bio) == BIO_TYPE_MEM;
+	size_t pending = memory ? BIO_ctrl_pending(bio) : 0;
+	while (!memory || pending > 0)
 	{
-		auto data = buf.getOrCreateBuffer(2*1024, 8*1024);
-
+		// Keep small connections compact and leave room for TLS overhead
+		// when draining one or several full records.
+		const size_t capacity = pending <= 8192 ? 8192 :
+		                        pending <= 32768 ? 32768 : 68 * 1024;
+		auto data = buf.getOrCreateBuffer(2048, capacity);
 		int bytes = BIO_read(bio, data->free(), data->left());
 		if (bytes <= 0)
 			return;
 
 		data->addWriteIdx(bytes);
 		buf.addLength(bytes);
-
-//		char data[8*1024];
-//		int bytes = BIO_read(bio, data, sizeof(data));
-//		if (bytes <= 0)
-//			return;
-
-//		buf.addBuffer(data, bytes);
+		if (memory)
+			pending -= bytes;
 	}
 }
 

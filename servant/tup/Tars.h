@@ -18,6 +18,7 @@
 #define __TARS_H__
 
 #include <iostream>
+#include <type_traits>
 #include <cassert>
 #include <vector>
 #include <map>
@@ -120,35 +121,40 @@ do { \
 #define TarsWriteInt32TypeBuf(os, val, osLen) \
 do { \
     TarsReserveBuf(os, (osLen)+sizeof(Int32)); \
-    (*(Int32 *)((os)._buf + (osLen))) = (val); \
+    const Int32 tarsEncodedValue = (val); \
+    ::memcpy((os)._buf + (osLen), &tarsEncodedValue, sizeof(tarsEncodedValue)); \
     (osLen) += sizeof(Int32); \
 } while(0)
 
 #define TarsWriteInt64TypeBuf(os, val, osLen) \
 do { \
     TarsReserveBuf(os, (osLen)+sizeof(Int64)); \
-    (*(Int64 *)((os)._buf + (osLen))) = (val); \
+    const Int64 tarsEncodedValue = (val); \
+    ::memcpy((os)._buf + (osLen), &tarsEncodedValue, sizeof(tarsEncodedValue)); \
     (osLen) += sizeof(Int64); \
 } while(0)
 
 #define TarsWriteFloatTypeBuf(os, val, osLen) \
 do { \
     TarsReserveBuf(os, (osLen)+sizeof(Float)); \
-    (*(Float *)((os)._buf + (osLen))) = (val); \
+    const Float tarsEncodedValue = (val); \
+    ::memcpy((os)._buf + (osLen), &tarsEncodedValue, sizeof(tarsEncodedValue)); \
     (osLen) += sizeof(Float); \
 } while(0)
 
 #define TarsWriteDoubleTypeBuf(os, val, osLen) \
 do { \
     TarsReserveBuf(os, (osLen)+sizeof(Double)); \
-    (*(Double *)((os)._buf + (osLen))) = (val); \
+    const Double tarsEncodedValue = (val); \
+    ::memcpy((os)._buf + (osLen), &tarsEncodedValue, sizeof(tarsEncodedValue)); \
     (osLen) += sizeof(Double); \
 } while(0)
 
 #define TarsWriteUInt32TTypeBuf(os, val, osLen) \
 do { \
     TarsReserveBuf(os, (osLen)+sizeof(uint32_t)); \
-    (*(uint32_t *)((os)._buf + (osLen))) = (val); \
+    const uint32_t tarsEncodedValue = (val); \
+    ::memcpy((os)._buf + (osLen), &tarsEncodedValue, sizeof(tarsEncodedValue)); \
     (osLen) += sizeof(uint32_t); \
 } while(0)
 
@@ -162,21 +168,23 @@ do { \
 #define TarsWriteUIntTypeBuf(os, val, osLen) \
 do { \
     TarsReserveBuf(os, (osLen)+sizeof(unsigned int)); \
-    (*(unsigned int *)((os)._buf + (osLen))) = (val); \
+    const unsigned int tarsEncodedValue = (val); \
+    ::memcpy((os)._buf + (osLen), &tarsEncodedValue, sizeof(tarsEncodedValue)); \
     (osLen) += sizeof(unsigned int); \
 } while(0)
 
 #define TarsWriteShortTypeBuf(os, val, osLen) \
 do { \
     TarsReserveBuf(os, (osLen)+sizeof(Short)); \
-    (*(Short *)((os)._buf + (osLen))) = (val); \
+    const Short tarsEncodedValue = (val); \
+    ::memcpy((os)._buf + (osLen), &tarsEncodedValue, sizeof(tarsEncodedValue)); \
     (osLen) += sizeof(Short); \
 } while(0)
 
 #define TarsWriteTypeBuf(os, buf, len) \
 do { \
     TarsReserveBuf(os, (os)._len + (len)); \
-    memcpy((os)._buf + (os)._len, (const void *)(buf), (len)); \
+    if (len) memcpy((os)._buf + (os)._len, (const void *)(buf), (len)); \
     (os)._len += (len); \
 } while(0)
 
@@ -190,7 +198,9 @@ do { \
         snprintf(s, sizeof(s), "buffer overflow when peekBuf, over %u.", (uint32_t)((is)._buf_len)); \
         throw TarsDecodeException(s); \
     } \
-    (buf) = (*((type *)((is)._buf+(is)._cur+(offset)))); \
+    type tarsDecodedValue; \
+    ::memcpy(&tarsDecodedValue, (is)._buf + (is)._cur + (offset), sizeof(type)); \
+    (buf) = tarsDecodedValue; \
 } while(0)
 
 #define TarsPeekTypeBufNoTag(is, offset, type) \
@@ -546,14 +556,14 @@ public:
 			snprintf(s, sizeof(s), "buffer overflow when peekBuf, over %u.", (uint32_t)_buf_len);
 			throw TarsDecodeException(s);
 		}
-		::memcpy(buf, _buf + _cur + offset, len);
+		if (len) ::memcpy(buf, _buf + _cur + offset, len);
 	}
 
 	/// 读取缓存 for vector<char>
 	template <typename Alloc>
 	void readBuf(std::vector<Char, Alloc>& v, size_t len)
 	{
-		if(len <= _buf_len && (_cur + len) <= _buf_len)
+		if (_cur <= _buf_len && len <= _buf_len - _cur)
 		{
 			peekBuf(v, len);
 			_cur += len;
@@ -718,7 +728,7 @@ public:
 	static char* reserve(BufferWriter &os, size_t len)
 	{
 		char * p = new char[(len)];
-		memcpy(p, (os)._buf, (os)._len);
+		if (os._len) memcpy(p, os._buf, os._len);
 		delete[] (os)._buf;
 		return p;
 	}
@@ -909,6 +919,21 @@ public:
 template<typename ReaderT = BufferReader>
 class TarsInputStream : public ReaderT
 {
+	// Only the built-in readers guarantee that the vector overload follows
+	// the same cursor and storage semantics as their raw readBuf overload.
+	template<typename Alloc>
+	void readBytes(std::vector<Char, Alloc>& v, size_t len, std::true_type)
+	{
+		this->readBuf(v, len);
+	}
+
+	template<typename Alloc>
+	void readBytes(std::vector<Char, Alloc>& v, size_t len, std::false_type)
+	{
+		v.resize(len);
+		this->readBuf(v.data(), len);
+	}
+
 public:
 
 	/// 跳到指定标签的元素前
@@ -1640,11 +1665,10 @@ public:
 						throw TarsDecodeInvalidValue(s);
 					}
 
-					v.reserve(size);
-					v.resize(size);
-
-					this->readBuf(v.data(), size);
-					//TarsReadTypeBuf(*this, v[0], Int32);
+					using BuiltIn = std::integral_constant<bool,
+						std::is_same<ReaderT, BufferReader>::value ||
+						std::is_same<ReaderT, MapBufferReader>::value>;
+					readBytes(v, size, BuiltIn());
 				}
 					break;
 				case TarsHeadeList:

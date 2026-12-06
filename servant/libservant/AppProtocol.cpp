@@ -65,6 +65,57 @@ shared_ptr<TC_NetWorkBuffer::Buffer> ProxyProtocol::tarsRequest(RequestPacket& r
 	return toBuffer(os);
 }
 
+namespace
+{
+void checkVersion(Short version, Short expected)
+{
+	if (expected ? version != expected :
+	    (version != TARSVERSION && version != TUPVERSION && version != JSONVERSION))
+		throw TarsDecodeException("unexpected response version: " + TC_Common::tostr(version));
+}
+
+// A prefix can end inside a variable-width field. Only reject fields already
+// decoded in full. The complete frame is always validated before dispatch.
+void checkPrefix(const TC_NetWorkBuffer& in, Short expected)
+{
+	const size_t prefix = expected ? 20 : 18;
+	if (in.getBufferLength() < prefix)
+		return;
+
+	const size_t bodySize = prefix - sizeof(UInt32);
+	const char* body = in.getContiguousBuffer(sizeof(UInt32), bodySize);
+	string bytes;
+	if (!body)
+	{
+		in.getHeader(prefix, bytes);
+		body = bytes.data() + sizeof(UInt32);
+	}
+	TarsInputStream<BufferReader> is;
+	is.setBuffer(body, bodySize);
+	Short version;
+	Char packetType;
+	try
+	{
+		is.read(version, 1, true);
+	}
+	catch (const TarsDecodeException&)
+	{
+		return;
+	}
+	checkVersion(version, expected);
+	try
+	{
+		is.read(packetType, 2, true);
+	}
+	catch (const TarsDecodeException&)
+	{
+		return;
+	}
+	if (packetType != TARSNORMAL)
+		throw TarsDecodeException("unexpected response packet type");
+}
+}
+
 TC_NetWorkBuffer::PACKET_TYPE ProxyProtocol::tupResponseLen(TC_NetWorkBuffer &in, ResponsePacket& rsp, uint32_t iMinLength, uint32_t iMaxLength)
 {
 	uint32_t len = (uint32_t)in.getBufferLength();
@@ -77,46 +128,14 @@ TC_NetWorkBuffer::PACKET_TYPE ProxyProtocol::tupResponseLen(TC_NetWorkBuffer &in
 	uint32_t iHeaderLen = in.getValueOf4();
 
 	//做一下保护,长度大于10M
-	if (iHeaderLen < iMinLength || iHeaderLen > iMaxLength)
+	if (iHeaderLen <= sizeof(UInt32) || iHeaderLen < iMinLength || iHeaderLen > iMaxLength)
 	{
 		throw TarsDecodeException("packet length too long or too short,len:" + TC_Common::tostr(iHeaderLen));
 	}
 
-	//包没有接收全
 	if (len < iHeaderLen)
 	{
-		//看看包头是否正确
-		static const uint32_t head = 20;
-
-		if (len >= head)
-		{
-			string buffer;
-			in.getHeader(head, buffer);
-
-			TarsInputStream<BufferReader> is;
-
-			is.setBuffer(buffer.c_str() + sizeof(tars::Int32), head);
-
-			//tup回来是requestpackage
-			RequestPacket rsp;
-
-			is.read(rsp.iVersion, 1, true);
-
-			if (rsp.iVersion != TUPVERSION)
-			{
-				throw TarsDecodeException("version not correct, version:" + TC_Common::tostr(rsp.iVersion));
-			}
-
-			is.read(rsp.cPacketType, 2, true);
-
-			if (rsp.cPacketType != TARSNORMAL)
-			{
-				throw TarsDecodeException("packettype not correct, packettype:" + TC_Common::tostr((int)rsp.cPacketType));
-			}
-
-			is.read(rsp.iMessageType, 3, true);
-			is.read(rsp.iRequestId, 4, true);
-		}
+		checkPrefix(in, TUPVERSION);
 		return TC_NetWorkBuffer::PACKET_LESS;
 	}
 	else
@@ -170,49 +189,14 @@ TC_NetWorkBuffer::PACKET_TYPE ProxyProtocol::jsonResponseLen(TC_NetWorkBuffer &i
 	uint32_t iHeaderLen = in.getValueOf4();
 
 	//做一下保护,长度大于10M
-	if (iHeaderLen < iMinLength || iHeaderLen > iMaxLength)
+	if (iHeaderLen <= sizeof(UInt32) || iHeaderLen < iMinLength || iHeaderLen > iMaxLength)
 	{
 		throw TarsDecodeException("packet length too long or too short,len:" + TC_Common::tostr(iHeaderLen));
 	}
 
-	//包没有接收全
 	if (len < iHeaderLen)
 	{
-		//看看包头是否正确
-		static const uint32_t head = 20;
-
-		if (len >= head)
-		{
-			string buffer;
-			in.getHeader(head, buffer);
-
-			TarsInputStream<BufferReader> is;
-			is.setBuffer(buffer.c_str() + sizeof(tars::Int32), head);
-
-			is.read(rsp.iVersion, 1, false);
-
-			if (rsp.iVersion != JSONVERSION)
-			{
-				throw TarsDecodeException("json version not correct, version:" + TC_Common::tostr(rsp.iVersion));
-			}
-
-			is.read(rsp.cPacketType, 2, false);
-
-			if (rsp.cPacketType != TARSNORMAL)
-			{
-				throw TarsDecodeException("packettype not correct, packettype:" + TC_Common::tostr((int)rsp.cPacketType));
-			}
-
-			is.read(rsp.iMessageType, 3, false);
-			is.read(rsp.iRequestId, 4, false);
-			is.read(rsp.iRet, 5, false);
-
-			if (rsp.iRet < TARSSERVERUNKNOWNERR)
-			{
-				throw TarsDecodeException("response value not correct, value:" + TC_Common::tostr(rsp.iRet));
-			}
-		}
-
+		checkPrefix(in, JSONVERSION);
 		return TC_NetWorkBuffer::PACKET_LESS;
 	}
 	else
@@ -261,50 +245,14 @@ TC_NetWorkBuffer::PACKET_TYPE ProxyProtocol::tarsResponseLen(TC_NetWorkBuffer &i
 	uint32_t iHeaderLen = in.getValueOf4();
 
 	//做一下保护,长度大于10M
-	if (iHeaderLen < iMinLength || iHeaderLen > iMaxLength)
+	if (iHeaderLen <= sizeof(UInt32) || iHeaderLen < iMinLength || iHeaderLen > iMaxLength)
 	{
 		throw TarsDecodeException("packet length too long or too short,len:" + TC_Common::tostr(iHeaderLen));
 	}
 
-	//包没有接收全
 	if (len < iHeaderLen)
 	{
-		//看看包头是否正确
-		static const uint32_t head = 20;
-
-		if (len >= head)
-		{
-			string buffer;
-			in.getHeader(head, buffer);
-
-			TarsInputStream<BufferReader> is;
-			is.setBuffer(buffer.c_str() + sizeof(tars::Int32), head);
-
-			// ResponsePacket rsp;
-			is.read(rsp.iVersion, 1, false);
-
-			if (rsp.iVersion != TARSVERSION)
-			{
-				throw TarsDecodeException("version not correct, version:" + TC_Common::tostr(rsp.iVersion));
-			}
-
-			is.read(rsp.cPacketType, 2, false);
-
-			if (rsp.cPacketType != TARSNORMAL)
-			{
-				throw TarsDecodeException("packettype not correct, packettype:" + TC_Common::tostr((int)rsp.cPacketType));
-			}
-
-			is.read(rsp.iRequestId, 3, false);
-			is.read(rsp.iMessageType, 4, false);
-			is.read(rsp.iRet, 5, false);
-
-			if (rsp.iRet < TARSSERVERUNKNOWNERR)
-			{
-				throw TarsDecodeException("response value not correct, value:" + TC_Common::tostr(rsp.iRet));
-			}
-		}
-
+		checkPrefix(in, TARSVERSION);
 		return TC_NetWorkBuffer::PACKET_LESS;
 	}
 	else
@@ -352,50 +300,14 @@ TC_NetWorkBuffer::PACKET_TYPE ProxyProtocol::totalResponseLen(TC_NetWorkBuffer &
 	uint32_t iHeaderLen = in.getValueOf4();
 
 	//做一下保护,长度大于10M
-	if (iHeaderLen < iMinLength || iHeaderLen > iMaxLength)
+	if (iHeaderLen <= sizeof(UInt32) || iHeaderLen < iMinLength || iHeaderLen > iMaxLength)
 	{
 		throw TarsDecodeException("packet length too long or too short,len:" + TC_Common::tostr(iHeaderLen));
 	}
 
-	//包没有接收全
 	if (len < iHeaderLen)
 	{
-		//看看包头是否正确
-		static const uint32_t head = 18;
-
-		if (len >= head)
-		{
-			string buffer;
-			in.getHeader(head, buffer);
-
-			TarsInputStream<BufferReader> is;
-			is.setBuffer(buffer.c_str() + sizeof(tars::Int32), head);
-
-			// ResponsePacket rsp;
-			is.read(rsp.iVersion, 1, false);
-
-			if (rsp.iVersion != TARSVERSION && rsp.iVersion != TUPVERSION && rsp.iVersion != JSONVERSION)
-			{
-				throw TarsDecodeException("version not correct, version:" + TC_Common::tostr(rsp.iVersion));
-			}
-
-			is.read(rsp.cPacketType, 2, false);
-
-			if (rsp.cPacketType != TARSNORMAL)
-			{
-				throw TarsDecodeException("packettype not correct, packettype:" + TC_Common::tostr((int)rsp.cPacketType));
-			}
-
-			is.read(rsp.iRequestId, 3, false);
-			is.read(rsp.iMessageType, 4, false);
-			is.read(rsp.iRet, 5, false);
-
-			if (rsp.iRet < TARSSERVERUNKNOWNERR)
-			{
-				throw TarsDecodeException("response value not correct, value:" + TC_Common::tostr(rsp.iRet));
-			}
-		}
-
+		checkPrefix(in, 0);
 		return TC_NetWorkBuffer::PACKET_LESS;
 	}
 	else

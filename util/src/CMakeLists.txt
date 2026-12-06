@@ -37,6 +37,9 @@ if(ENABLE_SHARED)
         # ADD_DEFINITIONS( -DUTIL_DLL_EXPORT )
         add_library(tarsutil_shared SHARED ${DIR_SRCS})
         target_compile_definitions(tarsutil_shared PRIVATE UTIL_DLL_EXPORT)
+        if(WIN32)
+            target_compile_definitions(tarsutil_shared INTERFACE UTIL_USE_DLL)
+        endif()
 
         target_link_libraries(tarsutil_shared ${LIB_MYSQL})
 

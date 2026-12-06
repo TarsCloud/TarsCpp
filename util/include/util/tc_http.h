@@ -989,6 +989,8 @@ protected:
 
 class UTIL_DLL_API TC_HttpResponse : public TC_Http
 {
+    void encodeHead(string &out) const;
+
 public:
 
     /**
@@ -1343,6 +1345,9 @@ protected:
 
 class UTIL_DLL_API TC_HttpRequest : public TC_Http
 {
+    bool encodeHead(string &out);
+    static bool checkParts(const char *data, size_t available, TC_NetWorkBuffer *blocks);
+
 public:
 
     ///////////////////////////////////////////////////////////////////

@@ -451,3 +451,222 @@ TEST_F(UtilNetworkBufferTest, testCompact)
 
 	ASSERT_TRUE(TC_Port::strncasecmp(data->buffer(), &buff[10], data->length()) == 0);
 }
+
+TEST_F(UtilNetworkBufferTest, appendAfterPartialAndFullConsumption)
+{
+	TC_NetWorkBuffer::Buffer b("abcd", 4);
+	b.addReadIdx(2);
+	b.addBuffer("EFG", 3);
+	ASSERT_EQ(5u, b.length());
+	EXPECT_EQ(5u, b.capacity());
+	EXPECT_EQ(0u, b.readIdx());
+	EXPECT_EQ("cdEFG", string(b.buffer(), b.length()));
+
+	b.addReadIdx(3);
+	b.addBuffer("123", 3); // Compact within the existing allocation.
+	EXPECT_EQ("FG123", string(b.buffer(), b.length()));
+	b.addReadIdx(5);
+	b.addBuffer("abcdef", 6);
+	EXPECT_EQ("abcdef", string(b.buffer(), b.length()));
+	EXPECT_EQ(6u, b.capacity());
+	EXPECT_THROW(b.addBuffer("x", SIZE_MAX), TC_NetWorkBuffer_Exception);
+	EXPECT_EQ("abcdef", string(b.buffer(), b.length()));
+}
+
+TEST_F(UtilNetworkBufferTest, fixedHeadersAcrossEveryBoundary)
+{
+	const char bytes[] = {1, 2, 3, 4};
+	for (size_t split = 0; split <= sizeof(bytes); ++split)
+	{
+		TC_NetWorkBuffer in(nullptr);
+		in.addBuffer("!", 1);
+		if (split) in.addBuffer(bytes, split);
+		if (split < sizeof(bytes))
+			in.addBuffer(make_shared<TC_NetWorkBuffer::Buffer>(bytes + split, sizeof(bytes) - split));
+		ASSERT_TRUE(in.moveHeader(1)); // Also exercise unaligned contiguous headers.
+		EXPECT_EQ(1u, in.getValueOf1());
+		EXPECT_EQ(0x0102u, in.getValueOf2());
+		EXPECT_EQ(0x01020304u, in.getValueOf4());
+		EXPECT_EQ(4u, in.getBufferLength());
+		ASSERT_TRUE(in.moveHeader(3));
+		EXPECT_EQ(0u, in.getValueOf2());
+		EXPECT_EQ(0u, in.getValueOf4());
+	}
+}
+
+TEST_F(UtilNetworkBufferTest, copyHeaderPreservesBinaryDataAndFailureSemantics)
+{
+	TC_NetWorkBuffer in(nullptr);
+	in.getOrCreateBuffer(1, 8); // Empty leading block.
+	in.addBuffer(make_shared<TC_NetWorkBuffer::Buffer>("a\0", 2));
+	in.addBuffer(make_shared<TC_NetWorkBuffer::Buffer>("bcd", 3));
+	string s("old");
+	vector<char> v(1, 'x');
+	EXPECT_FALSE(in.getHeader(6, s));
+	EXPECT_FALSE(in.getHeader(6, v));
+	EXPECT_EQ("old", s);
+	EXPECT_EQ(vector<char>(1, 'x'), v);
+	ASSERT_TRUE(in.getHeader(4, s));
+	ASSERT_TRUE(in.getHeader(4, v));
+	EXPECT_EQ(string("a\0bc", 4), s);
+	EXPECT_EQ(s, string(v.begin(), v.end()));
+	EXPECT_EQ(5u, in.getBufferLength());
+	ASSERT_TRUE(in.moveHeader(2));
+	ASSERT_TRUE(in.getHeader(2, s));
+	ASSERT_TRUE(in.getHeader(2, v));
+	EXPECT_EQ("bc", s);
+	EXPECT_EQ("bc", string(v.begin(), v.end()));
+	EXPECT_TRUE(in.getHeader(0, s));
+	EXPECT_TRUE(in.getHeader(0, v));
+	EXPECT_TRUE(s.empty());
+	EXPECT_TRUE(v.empty());
+}
+
+TEST_F(UtilNetworkBufferTest, fragmentedAndCoalescedFrames)
+{
+	TC_NetWorkBuffer in(nullptr);
+	vector<char> out;
+	const char frames[] = {0,0,0,7,'a',0,'b',0,0,0,4};
+	for (size_t i = 0; i < 6; ++i)
+		in.addBuffer(make_shared<TC_NetWorkBuffer::Buffer>(frames+i, 1));
+	EXPECT_EQ(TC_NetWorkBuffer::PACKET_LESS, in.parseBufferOf4(out, 4, 10));
+	EXPECT_EQ(6u, in.getBufferLength());
+	in.addBuffer(make_shared<TC_NetWorkBuffer::Buffer>(frames+6, 5));
+	EXPECT_EQ(TC_NetWorkBuffer::PACKET_FULL, in.parseBufferOf4(out, 4, 10));
+	EXPECT_EQ(string("a\0b", 3), string(out.begin(), out.end()));
+	EXPECT_EQ(TC_NetWorkBuffer::PACKET_FULL, in.parseBufferOf4(out, 4, 10));
+	EXPECT_TRUE(out.empty());
+	EXPECT_TRUE(in.empty());
+	in.addBuffer(frames, 4);
+	EXPECT_EQ(TC_NetWorkBuffer::PACKET_ERR, in.parseBufferOf4(out, 4, 6));
+	EXPECT_EQ(4u, in.getBufferLength());
+}
+
+TEST_F(UtilNetworkBufferTest, consumeManyBlocks)
+{
+	TC_NetWorkBuffer in(nullptr);
+	for (size_t i = 0; i < 32768; ++i)
+		in.addBuffer(make_shared<TC_NetWorkBuffer::Buffer>("x", 1));
+	auto last = make_shared<TC_NetWorkBuffer::Buffer>("yz", 2);
+	in.addBuffer(last);
+	EXPECT_FALSE(in.moveHeader(32771));
+	EXPECT_TRUE(in.moveHeader(0));
+	EXPECT_EQ(32770u, in.getBufferLength());
+	ASSERT_TRUE(in.moveHeader(32769));
+	EXPECT_EQ(1u, in.listSize());
+	EXPECT_EQ(1u, last->readIdx());
+	EXPECT_EQ("z", in.getBuffersString());
+	ASSERT_TRUE(in.moveHeader(1));
+	EXPECT_TRUE(last->empty());
+	EXPECT_TRUE(in.empty());
+}
+
+TEST_F(UtilNetworkBufferTest, singleBlockReuseAndExternalLifetime)
+{
+	TC_NetWorkBuffer in(nullptr);
+	in.addBuffer("first", 5);
+	weak_ptr<TC_NetWorkBuffer::Buffer> cached = in.getBuffer();
+	ASSERT_EQ(1u, in.listSize());
+	ASSERT_TRUE(in.moveHeader(5));
+	EXPECT_EQ(0u, in.listSize());
+	EXPECT_FALSE(in.getBuffer());
+	in.addBuffer("again", 5);
+	EXPECT_EQ(cached.lock(), in.getBuffer());
+
+	auto held = in.getBuffer();
+	in.clearBuffers();
+	in.addBuffer("next", 4);
+	EXPECT_NE(held, in.getBuffer());
+	EXPECT_EQ("again", string(held->buffer(), held->length()));
+	EXPECT_EQ("next", in.getBuffersString());
+}
+
+TEST_F(UtilNetworkBufferTest, promoteTailAndReleaseExternalBlocks)
+{
+	TC_NetWorkBuffer in(nullptr);
+	auto first = make_shared<TC_NetWorkBuffer::Buffer>("ab", 2);
+	auto second = make_shared<TC_NetWorkBuffer::Buffer>("cde", 3);
+	weak_ptr<TC_NetWorkBuffer::Buffer> released = first;
+	in.addBuffer(first);
+	in.addBuffer(second);
+	first.reset();
+	ASSERT_TRUE(in.moveHeader(3));
+	EXPECT_TRUE(released.expired());
+	EXPECT_EQ(second, in.getBuffer());
+	EXPECT_EQ(1u, in.listSize());
+	EXPECT_EQ(1u, second->readIdx());
+	EXPECT_EQ(second->buffer(), in.getBufferPointer().first);
+	EXPECT_EQ("de", in.getBuffersString());
+	in.clearBuffers();
+	EXPECT_EQ(0u, in.listSize());
+	EXPECT_EQ("de", string(second->buffer(), second->length()));
+}
+
+TEST_F(UtilNetworkBufferTest, iteratorAcrossInlineBlockAndEmptyTail)
+{
+	TC_NetWorkBuffer in(nullptr);
+	in.addBuffer(make_shared<TC_NetWorkBuffer::Buffer>("ab", 2));
+	auto it = in.begin();
+	in.getOrCreateBuffer(1, 1); // Empty middle block.
+	in.addBuffer(make_shared<TC_NetWorkBuffer::Buffer>("cd", 2));
+	in.getOrCreateBuffer(1, 1); // Empty trailing block.
+	EXPECT_EQ(4u, in.listSize());
+	EXPECT_EQ('a', *it++);
+	EXPECT_EQ('b', *it);
+	EXPECT_EQ('c', *++it);
+	EXPECT_TRUE(it == in.begin() + 2);
+	EXPECT_EQ('d', *++it);
+	EXPECT_TRUE(++it == in.end());
+	EXPECT_TRUE(it++ == in.end());
+	EXPECT_TRUE(in.find("bc", 2) == in.begin() + 1);
+	EXPECT_EQ("abcd", string(in.begin(), in.end()));
+	EXPECT_TRUE(in.moveHeader(4));
+	EXPECT_TRUE(in.begin() == in.end());
+	in.compute();
+	EXPECT_EQ(0u, in.listSize());
+}
+
+TEST_F(UtilNetworkBufferTest, computeAndMergeBackToSingleBlock)
+{
+	TC_NetWorkBuffer in(nullptr);
+	in.getOrCreateBuffer(1, 1);
+	auto a = make_shared<TC_NetWorkBuffer::Buffer>("abc", 3);
+	auto b = make_shared<TC_NetWorkBuffer::Buffer>("def", 3);
+	in.addBuffer(a);
+	in.addBuffer(b);
+	a->addReadIdx(1);
+	in.compute();
+	ASSERT_EQ(a, in.getBuffer());
+	ASSERT_EQ(5u, in.getBufferLength());
+	EXPECT_EQ(2u, in.listSize());
+	const char* merged = in.mergeBuffers();
+	ASSERT_NE(nullptr, merged);
+	EXPECT_EQ("bcdef", string(merged, 5));
+	EXPECT_EQ(1u, in.listSize());
+	EXPECT_EQ(merged, in.mergeBuffers());
+	EXPECT_EQ("bc", string(a->buffer(), a->length()));
+	EXPECT_EQ("def", string(b->buffer(), b->length()));
+	in.clearBuffers();
+	EXPECT_EQ(nullptr, in.mergeBuffers());
+}
+
+TEST_F(UtilNetworkBufferTest, repeatedSingleAndMultiBlockTransitions)
+{
+	TC_NetWorkBuffer in(nullptr);
+	for (int i = 0; i < 1000; ++i)
+	{
+		auto first = in.getOrCreateBuffer(2, 2);
+		first->addBuffer("ab", 2);
+		in.addLength(2);
+		auto tail = in.getOrCreateBuffer(2, 4);
+		tail->addBuffer("cd", 2);
+		in.addLength(2);
+		EXPECT_EQ(tail, in.getOrCreateBuffer(2, 4));
+		ASSERT_EQ(2u, in.listSize());
+		ASSERT_TRUE(in.moveHeader(2));
+		EXPECT_EQ(tail, in.getBuffer());
+		EXPECT_EQ("cd", in.getHeader<string>(2));
+		ASSERT_TRUE(in.moveHeader(2));
+		ASSERT_EQ(0u, in.listSize());
+	}
+}

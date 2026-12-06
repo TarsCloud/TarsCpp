@@ -1447,10 +1447,8 @@ bool TC_HttpResponse::decode(const char *sBuffer, size_t iLength)
 	return (getContentLength() + getHeadLength() <= iLength);
 }
 
-string TC_HttpResponse::encode() const
+void TC_HttpResponse::encodeHead(string &sRet) const
 {
-	string sRet;
-	sRet.reserve(128);
 
 	sRet += _version;
 	sRet += " ";
@@ -1460,6 +1458,13 @@ string TC_HttpResponse::encode() const
 	sRet += "\r\n";
 	genHeader(sRet);
 	sRet += "\r\n";
+}
+
+string TC_HttpResponse::encode() const
+{
+	string sRet;
+	sRet.reserve(128);
+	encodeHead(sRet);
 	sRet += _content;
 
 	return sRet;
@@ -1467,12 +1472,13 @@ string TC_HttpResponse::encode() const
 
 void TC_HttpResponse::encode(vector<char> &buffer) const
 {
+	string head;
+	head.reserve(128);
+	encodeHead(head);
 	buffer.clear();
-
-	string s = encode();
-
-	buffer.resize(s.length());
-	memcpy(buffer.data(), s.c_str(), s.length());
+	buffer.reserve(head.size() + _content.size());
+	buffer.insert(buffer.end(), head.begin(), head.end());
+	buffer.insert(buffer.end(), _content.begin(), _content.end());
 }
 
 void TC_HttpResponse::setResponse(int status, const string& about, const string& body)
@@ -1727,38 +1733,43 @@ void TC_HttpRequest::setDeleteRequest(const string &sUrl, const string &sPostBod
 
 }
 
-string TC_HttpRequest::encode()
+bool TC_HttpRequest::encodeHead(string &out)
 {
-	string sRet;
-	sRet.reserve(128);
-	if(_requestType == REQUEST_GET || _requestType == REQUEST_OPTIONS || _requestType == REQUEST_HEAD)
-	{
-		sRet += getMethod();//(_requestType);
-		sRet += " ";
-		sRet += _httpURL.getRequest();
-		sRet += " HTTP/1.1\r\n";
-		genHeader(sRet);
-		sRet += "\r\n";
-	}
-	else if(_requestType == REQUEST_POST || _requestType == REQUEST_PUT || _requestType == REQUEST_PATCH || _requestType == REQUEST_DELETE)
-	{
-		setContentLength(_content.length());
-		sRet += getMethod();//requestType2str(_requestType);
-		sRet += " ";
-		sRet += _httpURL.getRequest();
-		sRet += " HTTP/1.1\r\n";
-		genHeader(sRet);
-		sRet += "\r\n";
-		sRet += _content;
-	}
-	return sRet;
+	const bool body = _requestType == REQUEST_POST || _requestType == REQUEST_PUT ||
+	                  _requestType == REQUEST_PATCH || _requestType == REQUEST_DELETE;
+	if (body)
+		setContentLength(_content.size());
+	else if (_requestType != REQUEST_GET && _requestType != REQUEST_OPTIONS && _requestType != REQUEST_HEAD)
+		return false;
+
+	out += getMethod();
+	out += " ";
+	out += _httpURL.getRequest();
+	out += " HTTP/1.1\r\n";
+	genHeader(out);
+	out += "\r\n";
+	return body;
 }
 
-void TC_HttpRequest::encode(vector<char> &sRet)
+string TC_HttpRequest::encode()
 {
-	string s = encode();
-	sRet.resize(s.length());
-	memcpy(sRet.data(), s.c_str(), s.length());
+	string out;
+	out.reserve(128);
+	if (encodeHead(out))
+		out += _content;
+	return out;
+}
+
+void TC_HttpRequest::encode(vector<char> &out)
+{
+	string head;
+	head.reserve(128);
+	const bool body = encodeHead(head);
+	out.clear();
+	out.reserve(head.size() + (body ? _content.size() : 0));
+	out.insert(out.end(), head.begin(), head.end());
+	if (body)
+		out.insert(out.end(), _content.begin(), _content.end());
 }
 
 void TC_HttpRequest::encode(TC_NetWorkBuffer &buff)
@@ -1860,14 +1871,61 @@ bool TC_HttpRequest::decode(const char *sBuffer, size_t iLength)
 	return (getContentLength() + getHeadLength() + iChunkSuffixLen == iLength);
 }
 
+namespace
+{
+const char *findRequestHeaderEnd(const char *data, size_t size)
+{
+	while (size >= 4)
+	{
+		const char *cr = static_cast<const char *>(memchr(data, '\r', size - 3));
+		if (!cr) break;
+		if (memcmp(cr, "\r\n\r\n", 4) == 0) return cr;
+		size -= cr + 1 - data;
+		data = cr + 1;
+	}
+	return nullptr;
+}
+
+size_t requestBodyLength(const char *begin, const char *end)
+{
+	while (begin != end && *begin == ' ') ++begin;
+	size_t value = 0;
+	for (const char *p = begin; p != end; ++p)
+	{
+		unsigned digit = static_cast<unsigned>(*p - '0');
+		// Preserve the existing conversion for noncanonical or overflowing input.
+		if (digit > 9 || value > (size_t(-1) - digit) / 10)
+			return TC_Common::strto<size_t>(TC_Common::trim(string(begin, end), " "));
+		value = value * 10 + digit;
+	}
+	return value;
+}
+}
+
 bool TC_HttpRequest::checkRequest(TC_NetWorkBuffer &buff)
 {
-	buff.mergeBuffers();
+	const auto first = buff.getBufferPointer();
+	if (first.second == buff.getBufferLength())
+		return checkRequest(first.first, first.second);
 
-	return checkRequest(buff.getBufferPointer().first, buff.getBufferLength());
+	// Keep body blocks in place. Only gather a header that crosses blocks.
+	if (findRequestHeaderEnd(first.first, first.second))
+		return checkParts(first.first, first.second, &buff);
+
+	auto end = buff.find("\r\n\r\n", 4);
+	// Preserve early method validation even before the header is complete.
+	size_t n = end == buff.end() ? std::min<size_t>(10, buff.getBufferLength())
+	                             : static_cast<size_t>(end - buff.begin()) + 4;
+	string head = buff.getHeader<string>(n);
+	return checkParts(head.data(), head.size(), &buff);
 }
 
 bool TC_HttpRequest::checkRequest(const char* sBuffer, size_t iLen)
+{
+	return checkParts(sBuffer, iLen, nullptr);
+}
+
+bool TC_HttpRequest::checkParts(const char* sBuffer, size_t iLen, TC_NetWorkBuffer *blocks)
 {
 	if(iLen < 10)
 		return false;
@@ -1884,7 +1942,7 @@ bool TC_HttpRequest::checkRequest(const char* sBuffer, size_t iLen)
 		throw runtime_error("[TC_HttpRequest::checkRequest] protocol not support: " + string(sBuffer, 8));
 	}
 
-	const char *header = TC_Port::strnstr(sBuffer, "\r\n\r\n", iLen);
+	const char *header = findRequestHeaderEnd(sBuffer, iLen);
 	if ( header == NULL)
 	{
 		return false;
@@ -1935,7 +1993,7 @@ bool TC_HttpRequest::checkRequest(const char* sBuffer, size_t iLen)
 			}
 			else
 			{
-				len = TC_Common::strto<size_t>(TC_Common::trim(string(line + 15, lineEnd), " "));
+				len = requestBodyLength(line + 15, lineEnd);
 			}
 		}
 		else
@@ -1946,6 +2004,12 @@ bool TC_HttpRequest::checkRequest(const char* sBuffer, size_t iLen)
 
 	if (bChunk)
 	{
+		// The chunk parser below needs contiguous chunk sizes and payloads.
+		if (blocks)
+		{
+			blocks->mergeBuffers();
+			return checkRequest(blocks->getBufferPointer().first, blocks->getBufferLength());
+		}
 		int remain_len = iLen - iHeadLen;
 		int move_len = 0;
 		const char * pCur = header + 4;
@@ -1979,7 +2043,7 @@ bool TC_HttpRequest::checkRequest(const char* sBuffer, size_t iLen)
 			}
 		}
 	}
-	else  if (len + pos + 4 <= iLen)
+	else if (len <= (blocks ? blocks->getBufferLength() : iLen) - iHeadLen)
 	{
 		return true;
 	}
@@ -2338,7 +2402,7 @@ int TC_HttpRequest::doRequest(TC_HttpResponse &stHttpRsp, int iTimeout)
 	TC_TCPClient tcpClient;
 	tcpClient.init(sHost, iPort, iTimeout);
 
-	return doRequest(encode(), tcpClient, stHttpRsp);
+	return doRequest(sSendBuffer, tcpClient, stHttpRsp);
 }
 
 }

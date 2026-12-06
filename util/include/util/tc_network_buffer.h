@@ -15,6 +15,7 @@
  */
 #pragma once
 
+#include <cstring>
 #include <list>
 #include <vector>
 #include <functional>
@@ -340,71 +341,34 @@ public:
 			parseOffset(offset);
 		}
 
-		/**
-		 * @brief copy
-		 * @param it
-		 */
-		buffer_iterator(const buffer_iterator &it)
-		{
-			if(this != &it)
-			{
-				_buffer = it._buffer;
-				_pos    = it._pos;
-				_offset = it._offset;
-				_it     = it._it;
-			}
-		}
-
-		/**
-		 *
-		 * @param mcmi
-		 *
-		 * @return bool
-		 */
 		bool operator==(const buffer_iterator& it) const
 		{
-			if (_buffer == it._buffer && _it == it._it && _offset == it._offset)
-			{
-				return true;
-			}
-
-			return false;
+			return _buffer == it._buffer && _offset == it._offset;
 		}
 
-		/**
-		 *
-		 * @param mv
-		 *
-		 * @return bool
-		 */
 		bool operator!=(const buffer_iterator& it) const
 		{
-			if (_buffer == it._buffer && _it == it._it && _offset == it._offset)
-			{
-				return false;
-			}
-
-			return true;
+			return !(*this == it);
 		}
 
 		char & operator *()
 		{
-			return (*_it)->buffer()[_pos];
+			return current()->buffer()[_pos];
 		}
 
 		char * operator ->()
 		{
-			return &(*_it)->buffer()[_pos];
+			return &current()->buffer()[_pos];
 		}
 
 		char& operator *() const
 		{
-			return (*_it)->buffer()[_pos];
+			return current()->buffer()[_pos];
 		}
 
 		const char* operator ->() const
 		{
-			return &(*_it)->buffer()[_pos];
+			return &current()->buffer()[_pos];
 		}
 
 		buffer_iterator operator +(size_t n) const
@@ -448,85 +412,67 @@ public:
 			return _offset>=n._offset;
 		}
 
-		//前置++
-		//Pre++.
 		buffer_iterator& operator ++()
 		{
-			if(_offset >= _buffer->getBufferLength())
+			if (_offset >= _buffer->_length)
 				return *this;
 
-			assert(_it != _buffer->_bufferList.end());
-
-			if(_pos < (*_it)->length() - 1)
+			++_offset;
+			if (++_pos == current()->length())
 			{
-				++_pos;
-				++_offset;
-			}
-			else
-			{
-				++_it;
-				++_offset;
-				_pos    = 0;
+				_pos = 0;
+				if (_it == _buffer->_remaining.end())
+					_it = _buffer->_remaining.begin();
+				else
+					++_it;
+				while (_it != _buffer->_remaining.end() && (*_it)->empty())
+					++_it;
 			}
 			return *this;
 		}
 
-		//后置++
-		//Post++
 		buffer_iterator operator ++(int)
 		{
-			buffer_iterator it(*this);
-
-			if(_it != _buffer->_bufferList.end())
-			{
-				if (_pos < (*_it)->length() - 1)
-				{
-					++_pos;
-					++_offset;
-				}
-				else
-				{
-					++_it;
-					++_offset;
-					_pos = 0;
-				}
-			}
-			else
-			{
-				_offset = _buffer->getBufferLength();
-				_pos = 0;
-			}
-			return it;
+			buffer_iterator previous(*this);
+			++(*this);
+			return previous;
 		}
 
 	protected:
+		// For a dereferenceable position, end() denotes the inline first block.
+		// The absolute offset distinguishes it from the end of the byte stream.
+		Buffer* current() const
+		{
+			return _it == _buffer->_remaining.end() ? _buffer->_first.get() : _it->get();
+		}
+
 		void parseOffset(size_t offset)
 		{
+			_it = _buffer->_remaining.end();
+			_pos = 0;
+			if (offset >= _buffer->_length)
+			{
+				_offset = _buffer->_length;
+				return;
+			}
+
 			_offset = offset;
-
-			bool flag = false;
-			for(auto it  = _buffer->_bufferList.begin(); it != _buffer->_bufferList.end(); ++it)
+			if (offset < _buffer->_first->length())
 			{
-				if(offset >= (*it)->length())
-				{
-					offset -= (*it)->length();
-				}
-				else
-				{
-					_it     = it;
-					_pos    = offset;
-					flag    = true;
-
-					break;
-				}
+				_pos = offset;
+				return;
 			}
-
-			if(!flag)
+			offset -= _buffer->_first->length();
+			for (_it = _buffer->_remaining.begin(); _it != _buffer->_remaining.end(); ++_it)
 			{
-				_offset = _buffer->getBufferLength();
-				_pos    = 0;
-				_it     = _buffer->_bufferList.end();
+				if (offset < (*_it)->length())
+				{
+					_pos = offset;
+					return;
+				}
+				offset -= (*_it)->length();
 			}
+			_offset = _buffer->_length;
 		}
 
 		friend class TC_NetWorkBuffer;
@@ -738,7 +684,7 @@ public:
 	 * buffer list length
 	 * @return
 	 */
-	size_t listSize() const { return _bufferList.size(); }
+	size_t listSize() const { return (_first ? 1 : 0) + _remaining.size(); }
 
 	/**
 	 * 获取第一块有效数据buffer的指针, 可以用来发送数据
@@ -746,6 +692,10 @@ public:
 	 * @return
 	 */
 	pair<const char*, size_t> getBufferPointer() const;
+
+	// Borrow a nonempty range until the next buffer mutation. Returns nullptr
+	// for an incomplete range or one spanning multiple blocks.
+	const char* getContiguousBuffer(size_t offset, size_t length) const;
 
 	/**
 	 * 将链表上的所有buffer拼接起来
@@ -961,26 +911,29 @@ public:
 
 protected:
 
+	template<typename Container>
+	bool copyHeader(size_t len, Container& buffer) const;
+
 	size_t getBuffers(char *buffer, size_t length) const;
 
 	template<typename T>
 	T getValue() const
 	{
-		vector<char> buffer;
+		if (_length < sizeof(T))
+			return 0;
 
-		if(getHeader(sizeof(T), buffer))
-		{
-			if(sizeof(T) == 2)
-			{
-				return ntohs(*(uint16_t*)buffer.data());
-			}
-			else if(sizeof(T) == 4)
-			{
-				return ntohl(*(uint32_t*)buffer.data());
-			}
-			return *((T*)buffer.data());
-		}
-		return 0;
+		T value;
+		const auto& first = _first;
+		if (first->length() >= sizeof(T))
+			std::memcpy(&value, first->buffer(), sizeof(T));
+		else
+			getBuffers(reinterpret_cast<char*>(&value), sizeof(T));
+
+		if (sizeof(T) == 2)
+			return ntohs(value);
+		if (sizeof(T) == 4)
+			return ntohl(value);
+		return value;
 	}
 
 	template<typename T>
@@ -1038,10 +991,12 @@ protected:
 	 */
 	std::function<void(TC_NetWorkBuffer*)> _deconstruct;
 
-	/**
-	 * buffer list
-	 */
-	std::list<std::shared_ptr<Buffer>> _bufferList;
+	// A reserved but empty block still counts as a block. Only the second
+	// and subsequent blocks need list nodes. A null first implies no tail.
+	std::shared_ptr<Buffer> _first;
+	std::list<std::shared_ptr<Buffer>> _remaining;
+
+	void popFront();
 
 	/**
 	 * buffer剩余没解析的字节总数
