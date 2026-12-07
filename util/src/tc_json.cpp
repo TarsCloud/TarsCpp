@@ -44,6 +44,8 @@
 #include <clocale>
 #endif
 #include <ctgmath>
+#include <fstream>
+#include <iterator>
 #include <sstream>
 #include <iostream>
 #include <iomanip>
@@ -1251,6 +1253,322 @@ JsonValuePtr TC_Json::getValue(const vector<char>& buf)
 	BufferJsonReader reader;
 	reader.setBuffer(buf);
 	return getValue(reader);
+}
+
+namespace
+{
+
+const char *jsonTypeName(eJsonType type)
+{
+	switch (type)
+	{
+	case eJsonTypeString: return "string";
+	case eJsonTypeNum: return "number";
+	case eJsonTypeObj: return "object";
+	case eJsonTypeArray: return "array";
+	case eJsonTypeBoolean: return "boolean";
+	case eJsonTypeNull: return "null";
+	}
+	return "unknown";
+}
+
+string jsonChildPath(const string &path, const string &key)
+{
+	return path.empty() ? key : path + "." + key;
+}
+
+bool splitJsonPath(const string &path, vector<string> &parts)
+{
+	if (path.empty())
+	{
+		return true;
+	}
+
+	size_t begin = 0;
+	while (begin <= path.size())
+	{
+		const size_t dot = path.find('.', begin);
+		const size_t end = dot == string::npos ? path.size() : dot;
+		if (begin == end)
+		{
+			return false;
+		}
+		parts.push_back(path.substr(begin, end - begin));
+		if (dot == string::npos)
+		{
+			break;
+		}
+		begin = dot + 1;
+	}
+	return true;
+}
+
+}
+
+JsonNode::JsonNode()
+{
+}
+
+JsonNode::JsonNode(const JsonValuePtr &value, const string &path)
+	: _value(value), _path(path)
+{
+}
+
+bool JsonNode::exists() const
+{
+	return _value.get() != NULL;
+}
+
+bool JsonNode::isNull() const
+{
+	return !_value.get() || _value->getType() == eJsonTypeNull;
+}
+
+bool JsonNode::isString() const
+{
+	return _value.get() && _value->getType() == eJsonTypeString;
+}
+
+bool JsonNode::isNumber() const
+{
+	return _value.get() && _value->getType() == eJsonTypeNum;
+}
+
+bool JsonNode::isBoolean() const
+{
+	return _value.get() && _value->getType() == eJsonTypeBoolean;
+}
+
+bool JsonNode::isObject() const
+{
+	return _value.get() && _value->getType() == eJsonTypeObj;
+}
+
+bool JsonNode::isArray() const
+{
+	return _value.get() && _value->getType() == eJsonTypeArray;
+}
+
+size_t JsonNode::size() const
+{
+	if (isObject())
+	{
+		return JsonValueObjPtr::dynamicCast(_value)->value.size();
+	}
+	if (isArray())
+	{
+		return JsonValueArrayPtr::dynamicCast(_value)->value.size();
+	}
+	return 0;
+}
+
+JsonNode JsonNode::child(const JsonValuePtr &value, const string &path) const
+{
+	return JsonNode(value, path);
+}
+
+JsonNode JsonNode::missing(const string &path) const
+{
+	return JsonNode(JsonValuePtr(), path);
+}
+
+JsonNode JsonNode::operator[](const string &key) const
+{
+	const string path = jsonChildPath(_path, key);
+	if (!isObject())
+	{
+		return missing(path);
+	}
+
+	JsonValueObjPtr object = JsonValueObjPtr::dynamicCast(_value);
+	unordered_map<string, JsonValuePtr>::const_iterator it = object->value.find(key);
+	return it == object->value.end() ? missing(path) : child(it->second, path);
+}
+
+JsonNode JsonNode::operator[](size_t index) const
+{
+	const string path = jsonChildPath(_path, TC_Common::tostr(index));
+	if (!isArray())
+	{
+		return missing(path);
+	}
+
+	JsonValueArrayPtr array = JsonValueArrayPtr::dynamicCast(_value);
+	return index >= array->value.size() ? missing(path) : child(array->value[index], path);
+}
+
+JsonNode JsonNode::at(const string &key) const
+{
+	if (!_value.get())
+	{
+		throw TC_Json_Exception("json node does not exist at path: " + jsonChildPath(_path, key));
+	}
+	if (!isObject())
+	{
+		throwType("object");
+	}
+
+	JsonNode node = (*this)[key];
+	if (!node.exists())
+	{
+		throw TC_Json_Exception("json node does not exist at path: " + node._path);
+	}
+	return node;
+}
+
+JsonNode JsonNode::at(size_t index) const
+{
+	if (!_value.get())
+	{
+		throw TC_Json_Exception("json node does not exist at path: " +
+			jsonChildPath(_path, TC_Common::tostr(index)));
+	}
+	if (!isArray())
+	{
+		throwType("array");
+	}
+
+	JsonNode node = (*this)[index];
+	if (!node.exists())
+	{
+		throw TC_Json_Exception("json node does not exist at path: " + node._path);
+	}
+	return node;
+}
+
+JsonNode JsonNode::atPath(const vector<string> &path) const
+{
+	return atPath(path, true);
+}
+
+JsonNode JsonNode::getPath(const vector<string> &path) const
+{
+	return atPath(path, false);
+}
+
+JsonNode JsonNode::atPath(const string &path) const
+{
+	vector<string> parts;
+	if (!splitJsonPath(path, parts))
+	{
+		throw TC_Json_Exception("invalid empty component in JSON path: " + path);
+	}
+	return atPath(parts, true);
+}
+
+JsonNode JsonNode::getPath(const string &path) const
+{
+	vector<string> parts;
+	if (!splitJsonPath(path, parts))
+	{
+		return JsonNode();
+	}
+	return atPath(parts, false);
+}
+
+JsonNode JsonNode::atPath(const vector<string> &path, bool strict) const
+{
+	JsonNode node = *this;
+	for (vector<string>::const_iterator it = path.begin(); it != path.end(); ++it)
+	{
+		node = strict ? node.at(*it) : node[*it];
+	}
+	return node;
+}
+
+void JsonNode::throwType(const char *expected) const
+{
+	ostringstream out;
+	out << "json node at path '" << (_path.empty() ? "<root>" : _path)
+		<< "' is not a " << expected;
+	if (_value.get())
+	{
+		out << " (actual type: " << jsonTypeName(_value->getType()) << ")";
+	}
+	else
+	{
+		out << " (value is missing)";
+	}
+	throw TC_Json_Exception(out.str());
+}
+
+string JsonNode::asString(const string &defaultValue) const
+{
+	if (!_value.get() || _value->getType() == eJsonTypeNull)
+	{
+		return defaultValue;
+	}
+	if (!isString())
+	{
+		throwType("string");
+	}
+	return JsonValueStringPtr::dynamicCast(_value)->value;
+}
+
+int64_t JsonNode::asInt64(int64_t defaultValue) const
+{
+	if (!_value.get() || _value->getType() == eJsonTypeNull)
+	{
+		return defaultValue;
+	}
+	if (!isNumber() || !JsonValueNumPtr::dynamicCast(_value)->isInt)
+	{
+		throwType("integer");
+	}
+	return JsonValueNumPtr::dynamicCast(_value)->lvalue;
+}
+
+double JsonNode::asDouble(double defaultValue) const
+{
+	if (!_value.get() || _value->getType() == eJsonTypeNull)
+	{
+		return defaultValue;
+	}
+	if (!isNumber())
+	{
+		throwType("number");
+	}
+	return JsonValueNumPtr::dynamicCast(_value)->value;
+}
+
+bool JsonNode::asBool(bool defaultValue) const
+{
+	if (!_value.get() || _value->getType() == eJsonTypeNull)
+	{
+		return defaultValue;
+	}
+	if (!isBoolean())
+	{
+		throwType("boolean");
+	}
+	return JsonValueBooleanPtr::dynamicCast(_value)->value;
+}
+
+string JsonNode::toJson(bool withSpace) const
+{
+	return TC_Json::writeValue(_value, withSpace);
+}
+
+JsonNode TC_Json::parse(const string &str)
+{
+	return JsonNode(getValue(str), string());
+}
+
+JsonNode TC_Json::parse(const vector<char> &buf)
+{
+	return JsonNode(getValue(buf), string());
+}
+
+JsonNode TC_Json::parseFile(const string &fileName)
+{
+	ifstream input(fileName.c_str(), ios::in | ios::binary);
+	if (!input)
+	{
+		throw TC_Json_Exception("failed to open JSON file: " + fileName);
+	}
+
+	const string text((istreambuf_iterator<char>(input)), istreambuf_iterator<char>());
+	return parse(text);
 }
 
 //json里面定义的空白字符

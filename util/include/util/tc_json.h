@@ -17,6 +17,7 @@
 
 #pragma once
 
+#include <cstdint>
 #include <new>
 #include <string>
 #include <unordered_map>
@@ -266,6 +267,67 @@ public:
 };
 typedef TC_AutoPtr<JsonValueBoolean> JsonValueBooleanPtr;
 
+/**
+ * @brief JSON 节点的只读访问门面。
+ *
+ * operator[] 用于安全访问：key 或 index 不存在、或者当前节点不是
+ * 容器时返回空节点。at() 和 atPath() 用于严格访问，失败时抛出
+ * TC_Json_Exception。asXXX() 对 null 或缺失节点返回默认值，对类型
+ * 不匹配的已存在节点抛出异常。
+ *
+ * JsonNode 内部复用现有 JsonValuePtr，因此不会改变旧 JSON API 的
+ * TC_AutoPtr 生命周期和 ABI。需要直接操作底层节点时，继续使用
+ * TC_Json::getValue()。
+ */
+class UTIL_DLL_API JsonNode
+{
+public:
+    JsonNode();
+
+    bool exists() const;
+    bool isNull() const;
+    bool isString() const;
+    bool isNumber() const;
+    bool isBoolean() const;
+    bool isObject() const;
+    bool isArray() const;
+    size_t size() const;
+
+    JsonNode operator[](const string &key) const;
+    JsonNode operator[](size_t index) const;
+
+    JsonNode at(const string &key) const;
+    JsonNode at(size_t index) const;
+    JsonNode atPath(const vector<string> &path) const;
+    JsonNode getPath(const vector<string> &path) const;
+    JsonNode atPath(const string &path) const;
+    JsonNode getPath(const string &path) const;
+
+    string asString(const string &defaultValue = string()) const;
+    int64_t asInt64(int64_t defaultValue = 0) const;
+    double asDouble(double defaultValue = 0.0) const;
+    bool asBool(bool defaultValue = false) const;
+
+    /**
+     * 将当前节点重新编码为 JSON 字符串。
+     * 空节点按 JSON null 输出。
+     */
+    string toJson(bool withSpace = false) const;
+
+private:
+    friend class TC_Json;
+
+    JsonNode(const JsonValuePtr &value, const string &path);
+    JsonNode child(const JsonValuePtr &value, const string &path) const;
+    JsonNode missing(const string &path) const;
+    JsonNode atPath(const vector<string> &path, bool strict) const;
+    void throwType(const char *expected) const;
+
+private:
+    JsonValuePtr _value;
+    string _path;
+};
+
 /*
  * 分析json字符串用到的 读字符的类
  * Classes for parsing read characters used in JSON strings
@@ -359,6 +421,11 @@ public:
 class UTIL_DLL_API TC_Json
 {
 public:
+	// 推荐的只读解析入口。
+	static JsonNode parse(const string &str);
+	static JsonNode parse(const vector<char>& buf);
+	static JsonNode parseFile(const string &fileName);
+
 	//json类型到字符串的转换
 	//Conversion of JSON type to string
 	static string writeValue(const JsonValuePtr & p, bool withSpace = false);
