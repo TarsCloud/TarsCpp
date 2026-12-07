@@ -110,6 +110,68 @@ public:
 };
 typedef tars::TC_AutoPtr<XmlValueArray> XmlValueArrayPtr;
 
+/**
+ * @brief XML 节点的只读访问门面。
+ *
+ * XmlNode 不改变现有 XmlValue/TC_AutoPtr 数据模型，只提供更安全、易用的
+ * 查询接口。XML 没有 JSON 那样的 null 类型，解析失败的路径用不存在节点
+ * 表示；operator[] 返回不存在节点，at()/atPath() 则在访问失败时抛出异常。
+ */
+class UTIL_DLL_API XmlNode
+{
+public:
+    XmlNode();
+
+    /// @return 节点是否存在。
+    bool exists() const;
+    /// @return 节点是否为文本节点。
+    bool isText() const;
+    /// @return 节点是否为 XML 元素对象。
+    bool isElement() const;
+    /// @return 节点是否为重复元素组成的数组。
+    bool isArray() const;
+    /// @return 文本节点是否来自 CDATA。
+    bool isCData() const;
+    /// @return 元素的子元素数量或数组元素数量，其他节点返回 0。
+    size_t size() const;
+
+    /// 安全访问：名称不存在或当前节点不是元素时返回不存在节点。
+    XmlNode operator[](const string &name) const;
+    /// 安全访问：下标越界或当前节点不是数组时返回不存在节点。
+    XmlNode operator[](size_t index) const;
+
+    /// 严格访问：失败时抛出 TC_Xml_Exception。
+    XmlNode at(const string &name) const;
+    /// 严格访问：失败时抛出 TC_Xml_Exception。
+    XmlNode at(size_t index) const;
+
+    /// 按名称数组访问路径，例如 {"root", "server", "host"}。
+    XmlNode atPath(const vector<string> &path) const;
+    /// 安全版本的 atPath，路径不存在时返回不存在节点。
+    XmlNode getPath(const vector<string> &path) const;
+    /// 按 '/' 分隔的路径访问，例如 "/root/server/host"。
+    XmlNode atPath(const string &path) const;
+    /// 安全版本的字符串路径访问。
+    XmlNode getPath(const string &path) const;
+
+    /// 读取文本值；不存在节点返回 defaultValue，非文本节点抛出异常。
+    string asString(const string &defaultValue = string()) const;
+
+    /// 将当前节点序列化为 XML。子节点会以自身名称作为根元素。
+    string toXml(bool declaration = true) const;
+
+private:
+    friend class TC_Xml;
+
+    XmlNode(const XmlValuePtr &value, const string &path, const string &name);
+    XmlNode atPath(const vector<string> &path, bool strict) const;
+    XmlNode missing(const string &path, const string &name) const;
+
+    XmlValuePtr _value;
+    string _path;
+    string _name;
+};
+
 /*
  * 分析Xml字符串用到的 读字符的类
  */
@@ -194,6 +256,11 @@ public:
 class UTIL_DLL_API TC_Xml
 {
 public:
+    // XML 字符串、字节缓冲区和文件的便捷解析接口。
+    static XmlNode parse(const string& str);
+    static XmlNode parse(const vector<char>& buf);
+    static XmlNode parseFile(const string& fileName);
+
     //Xml类型到字符串的转换
     static string writeValue(const XmlValuePtr& p, bool bHead = true);
 	static void writeValue(const XmlValuePtr& p, vector<char>& buf, bool bHead = true);
