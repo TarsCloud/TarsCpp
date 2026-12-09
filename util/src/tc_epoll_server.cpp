@@ -1798,13 +1798,11 @@ void TC_EpollServer::NetThread::processPipe()
 {
     // LOG_CONSOLE("processPipe");
 
-    for (;;)
+    while (!_sbuffer.empty())
     {
-        shared_ptr<SendContext> sc;
-        if (!_sbuffer.pop_front(sc, 0, false))
-        {
-            break;
-        }
+        shared_ptr<SendContext> sc = _sbuffer.front();
+
+        _sbuffer.pop_front();
 
         Connection *cPtr = getConnectionPtr(sc->uid());
 
