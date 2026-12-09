@@ -296,6 +296,7 @@ public:
      * @param addr, 发送地址(注意如果udp server, 回包一定要指向客户端的地址, 其他情况可以不传入这个地址)
      */ 
     virtual ReturnStatus sendRequest(const shared_ptr<TC_NetWorkBuffer::Buffer> &buff, const TC_Socket::addr_type& addr = TC_Socket::addr_type());
+    ReturnStatus sendRequest(TC_NetWorkBuffer::SendSegments& segments, const TC_Socket::addr_type& addr);
 
     /**
      * 是否鉴权成功
@@ -510,6 +511,8 @@ protected:
      * @return int
      */
     virtual int send(const void* buf, uint32_t len, uint32_t flag) = 0;
+    int sendPendingBuffers();
+    ReturnStatus flushPendingBuffers();
 
     /*
      * 网络接收接口

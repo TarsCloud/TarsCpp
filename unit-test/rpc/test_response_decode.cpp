@@ -1,6 +1,10 @@
 #include "servant/AppProtocol.h"
 #include "gtest/gtest.h"
 #include <cstring>
+#if TARGET_PLATFORM_LINUX
+#include "util/tc_transceiver.h"
+#include <cerrno>
+#endif
 
 namespace
 {
@@ -17,6 +21,21 @@ std::string encodeFrame(const Packet& packet)
 	std::string frame(reinterpret_cast<const char*>(&length), 4);
 	frame.append(out.getBuffer(), out.getLength());
 	return frame;
+}
+
+template<class Packet>
+void expectSegmentedEncoding(Packet packet)
+{
+	const auto wire = encodeFrame(packet);
+	const auto* payload = packet.sBuffer.data();
+	auto segments = ProxyProtocol::encodeSegments(packet);
+	ASSERT_NE(nullptr, segments[1]);
+	EXPECT_EQ(payload, segments[1]->buffer());
+	std::string joined;
+	for (const auto& segment : segments)
+		if (segment)
+			joined.append(segment->buffer(), segment->length());
+	EXPECT_EQ(wire, joined);
 }
 
 ResponsePacket response(Short version)
@@ -52,6 +71,37 @@ TEST(ResponseDecode, BorrowOnlyWithinOneBlock)
 	EXPECT_EQ("cdef", std::string(in.getContiguousBuffer(2, 4), 4));
 	ASSERT_TRUE(in.moveHeader(3));
 	EXPECT_EQ("ef", std::string(in.getContiguousBuffer(1, 2), 2));
+}
+
+TEST(ResponseDecode, RequestSliceSurvivesReceiveBufferCompaction)
+{
+	RequestPacket request;
+	request.iVersion = TARSVERSION;
+	request.sBuffer.assign(128, 'a');
+	const auto wire = encodeFrame(request);
+	Buffer in(nullptr);
+	auto block = in.getOrCreateBuffer(1, wire.size() + 4);
+	block->addBuffer(wire + "tail");
+	in.addLength(wire.size() + 4);
+
+	Buffer::BufferSlice slice;
+	std::vector<char> copied;
+	ASSERT_EQ(Buffer::PACKET_FULL, AppProtocol::parseSlice(in, slice, copied));
+	ASSERT_TRUE(static_cast<bool>(slice));
+	EXPECT_TRUE(copied.empty());
+	auto next = in.getOrCreateBuffer(8, 16);
+	ASSERT_NE(block, next);
+	next->addBuffer("bbbbbbbb", 8);
+	in.addLength(8);
+	EXPECT_EQ(wire.substr(sizeof(UInt32)), std::string(slice.data, slice.size));
+	EXPECT_EQ("tailbbbbbbbb", in.getBuffersString());
+
+	Buffer fragmented(nullptr);
+	appendBlock(fragmented, wire.substr(0, 10));
+	appendBlock(fragmented, wire.substr(10));
+	ASSERT_EQ(Buffer::PACKET_FULL, AppProtocol::parseSlice(fragmented, slice, copied));
+	EXPECT_FALSE(static_cast<bool>(slice));
+	EXPECT_EQ(wire.substr(sizeof(UInt32)), std::string(copied.begin(), copied.end()));
 }
 
 TEST(ResponseDecode, EverySplitAndCoalescedFrames)
@@ -113,6 +163,171 @@ TEST(ResponseDecode, TupRetainsLengthPrefixedWireBytes)
 	}
 }
 
+TEST(ResponseDecode, TupValidatesLegacyByteListBeforeForwarding)
+{
+	for (bool invalidElement : {false, true})
+	{
+		TarsOutputStream<BufferWriter> out;
+		out.write(Short(TUPVERSION), 1);
+		out.write(Char(TARSNORMAL), 2);
+		out.write(Int32(0), 3);
+		out.write(Int32(42), 4);
+		out.write(std::string("servant"), 5);
+		out.write(std::string("function"), 6);
+		if (invalidElement)
+			out.write(std::vector<Int32>{40000}, 7);
+		else
+			out.write<Char, std::allocator<Char>>(std::vector<Char>{'a', 0, 'b'}, 7);
+		out.write(Int32(0), 8);
+		out.write(std::map<std::string, std::string>{}, 9);
+		out.write(std::map<std::string, std::string>{}, 10);
+		const UInt32 length = htonl(static_cast<UInt32>(out.getLength() + sizeof(UInt32)));
+		std::string wire(reinterpret_cast<const char*>(&length), sizeof(length));
+		wire.append(out.getBuffer(), out.getLength());
+
+		Buffer in(nullptr);
+		appendBlock(in, wire.substr(0, 12));
+		appendBlock(in, wire.substr(12));
+		ResponsePacket rsp;
+		if (invalidElement)
+		{
+			EXPECT_THROW(ProxyProtocol::totalResponse(in, rsp), TarsDecodeException);
+			EXPECT_EQ(wire.size(), in.getBufferLength());
+		}
+		else
+		{
+			ASSERT_EQ(Buffer::PACKET_FULL, ProxyProtocol::totalResponse(in, rsp));
+			EXPECT_EQ(42, rsp.iRequestId);
+			EXPECT_EQ(wire, std::string(rsp.sBuffer.begin(), rsp.sBuffer.end()));
+		}
+	}
+}
+
+TEST(ResponseDecode, SegmentedResponseReadsAcrossEveryByte)
+{
+	auto packet = response(JSONVERSION);
+	packet.sResultDesc.assign(300, 'x');
+	packet.sBuffer.assign(400, 'y');
+	packet.context["large"] = std::string(512, 'z');
+	const auto wire = encodeFrame(packet);
+	for (Parse parse : {ProxyProtocol::jsonResponse, ProxyProtocol::totalResponse})
+	{
+		Buffer in(nullptr);
+		for (char byte : wire)
+			appendBlock(in, std::string(1, byte));
+		ResponsePacket rsp;
+		EXPECT_EQ(Buffer::PACKET_FULL, parse(in, rsp));
+		EXPECT_TRUE(packet == rsp);
+		EXPECT_TRUE(in.empty());
+	}
+}
+
+TEST(ResponseDecode, SegmentedEncodingRetainsWireBytesAndMovesPayload)
+{
+	auto rsp = response(TARSVERSION);
+	rsp.sBuffer.assign(65536, 'r');
+	expectSegmentedEncoding(rsp);
+
+	RequestPacket request;
+	request.iVersion = TUPVERSION;
+	request.sServantName = "Service";
+	request.sFuncName = "echo";
+	request.context["k"] = std::string(300, 'v');
+	request.sBuffer.assign(65536, 't');
+	expectSegmentedEncoding(request);
+}
+
+#if TARGET_PLATFORM_LINUX
+class TestTcpTransceiver : public TC_TCPTransceiver
+{
+public:
+	TestTcpTransceiver(TC_Epoller* epoller, const TC_Endpoint& endpoint, int socket)
+		: TC_TCPTransceiver(epoller, endpoint)
+	{
+		_fd = socket;
+		_isServer = true;
+		_connStatus = eConnected;
+		_onRequestCallback = [](TC_Transceiver*) {};
+	}
+
+	~TestTcpTransceiver()
+	{
+		if (isValid())
+			::close(_fd);
+		_fd = -1;
+	}
+};
+
+TEST(ResponseDecode, SegmentedSendResumesAcrossPartialWriteAndKeepsOrder)
+{
+	int descriptors[2];
+	ASSERT_EQ(0, ::socketpair(AF_UNIX, SOCK_STREAM | SOCK_NONBLOCK, 0, descriptors));
+	const auto closePeer = [](int* fd) { ::close(*fd); };
+	std::unique_ptr<int, decltype(closePeer)> peer(&descriptors[1], closePeer);
+	TC_Epoller epoller;
+	TC_Endpoint endpoint;
+	endpoint.parse("tcp -h 127.0.0.1 -p 12345");
+	TestTcpTransceiver transceiver(&epoller, endpoint, descriptors[0]);
+	int capacity = 4096;
+	ASSERT_EQ(0, ::setsockopt(descriptors[0], SOL_SOCKET, SO_SNDBUF, &capacity, sizeof(capacity)));
+
+	auto packet = response(TARSVERSION);
+	packet.sBuffer.assign(1024 * 1024, 'p');
+	const auto wire = encodeFrame(packet);
+	auto segments = ProxyProtocol::encodeSegments(packet);
+	TC_Socket::addr_type address;
+	ASSERT_EQ(TC_Transceiver::eRetFull, transceiver.sendRequest(segments, address));
+	EXPECT_EQ(nullptr, segments[0]);
+	EXPECT_EQ(nullptr, segments[1]);
+	EXPECT_EQ(nullptr, segments[2]);
+
+	auto next = response(TARSVERSION);
+	next.sBuffer.assign(65536, 'q');
+	const auto nextWire = encodeFrame(next);
+	auto nextSegments = ProxyProtocol::encodeSegments(next);
+	EXPECT_EQ(TC_Transceiver::eRetNotSend, transceiver.sendRequest(nextSegments, address));
+	ASSERT_NE(nullptr, nextSegments[0]);
+
+	std::string received;
+	bool nextAccepted = false;
+	for (int attempt = 0; attempt < 2000 && received.size() < wire.size() + nextWire.size(); ++attempt)
+	{
+		char bytes[8192];
+		ssize_t count;
+		while ((count = ::recv(*peer, bytes, sizeof(bytes), 0)) > 0)
+			received.append(bytes, static_cast<size_t>(count));
+		ASSERT_LT(count, 0);
+		ASSERT_TRUE(errno == EAGAIN || errno == EWOULDBLOCK);
+		transceiver.doRequest();
+		if (!nextAccepted && transceiver.getSendBuffer().empty())
+		{
+			const auto status = transceiver.sendRequest(nextSegments, address);
+			ASSERT_TRUE(status == TC_Transceiver::eRetFull || status == TC_Transceiver::eRetOk);
+			nextAccepted = true;
+		}
+	}
+	EXPECT_TRUE(nextAccepted);
+	EXPECT_EQ(wire + nextWire, received);
+	EXPECT_TRUE(transceiver.getSendBuffer().empty());
+}
+#endif
+
+TEST(ResponseDecode, PreflightRecognizesIncompleteBuiltInFrames)
+{
+	const auto wire = encodeFrame(response(TARSVERSION));
+	Buffer in(nullptr);
+	const response_protocol builtin = ProxyProtocol::tarsResponse;
+	const response_protocol custom = [](Buffer& buffer, ResponsePacket& rsp) {
+		return ProxyProtocol::tarsResponse(buffer, rsp);
+	};
+	appendBlock(in, wire.substr(0, 20));
+	EXPECT_TRUE(ProxyProtocol::isIncompleteResponse(in, builtin));
+	EXPECT_FALSE(ProxyProtocol::isIncompleteResponse(in, custom));
+	EXPECT_EQ(20u, in.getBufferLength());
+	appendBlock(in, wire.substr(20));
+	EXPECT_FALSE(ProxyProtocol::isIncompleteResponse(in, builtin));
+}
+
 TEST(ResponseDecode, RejectInvalidLengthVersionAndPacketType)
 {
 	for (UInt32 length : {UInt32(0), UInt32(4), UInt32(0xffffffff)})
@@ -148,18 +363,51 @@ TEST(ResponseDecode, MalformedBodyCannotReadNextFrame)
 	auto shortFrame = wire.substr(0, 12);
 	UInt32 length = htonl(12);
 	memcpy(&shortFrame[0], &length, 4);
-	Buffer in(nullptr);
-	in.addBuffer(shortFrame + wire);
-	ResponsePacket rsp;
-	EXPECT_THROW(ProxyProtocol::tarsResponse(in, rsp), TarsDecodeException);
-#ifdef TEST_DIRECT_RESPONSE
-	ASSERT_EQ(shortFrame + wire, in.getBuffersString());
-	ASSERT_TRUE(in.moveHeader(shortFrame.size()));
-#endif
-	ASSERT_EQ(wire, in.getBuffersString());
-	ResponsePacket next;
-	EXPECT_EQ(Buffer::PACKET_FULL, ProxyProtocol::tarsResponse(in, next));
-	EXPECT_EQ(0u, in.getBufferLength());
+	for (Parse parse : {ProxyProtocol::tarsResponse, ProxyProtocol::totalResponse})
+	{
+		for (size_t split : {size_t(0), size_t(8)})
+		{
+			Buffer in(nullptr);
+			if (split) appendBlock(in, shortFrame.substr(0, split));
+			appendBlock(in, shortFrame.substr(split) + wire);
+			ResponsePacket rsp;
+			EXPECT_THROW(parse(in, rsp), TarsDecodeException);
+			ASSERT_EQ(wire, in.getBuffersString());
+			ResponsePacket next;
+			EXPECT_EQ(Buffer::PACKET_FULL, parse(in, next));
+			EXPECT_TRUE(in.empty());
+		}
+	}
+}
+
+TEST(ResponseDecode, MapDecodingKeepsFirstDuplicateKey)
+{
+	TarsOutputStream<BufferWriter> out;
+	const char head = TarsHeadeMap;
+	out.writeBuf(&head, 1);
+	out.write(Int32(2), 0);
+	const std::string key(128, 'k');
+	const std::string first(128, 'a');
+	out.write(key, 0);
+	out.write(first, 1);
+	out.write(key, 0);
+	out.write(std::string(128, 'b'), 1);
+	out.write(Int32(42), 1);
+
+	TarsInputStream<BufferReader> in;
+	std::map<std::string, std::string> ordered;
+	std::unordered_map<std::string, std::string> unordered;
+	in.setBuffer(out.getBuffer(), out.getLength());
+	in.read(ordered, 0);
+	in.reset();
+	in.read(unordered, 0);
+	ASSERT_EQ(1u, ordered.size());
+	ASSERT_EQ(1u, unordered.size());
+	EXPECT_EQ(first, ordered.at(key));
+	EXPECT_EQ(first, unordered.at(key));
+	Int32 next = 0;
+	in.read(next, 1);
+	EXPECT_EQ(42, next);
 }
 
 // Simulate a custom reader that hides the vector overload.
@@ -207,6 +455,62 @@ TEST(ResponseDecode, EmptyTruncatedAndLegacyByteLists)
 	is.read(bytes, 0);
 	EXPECT_EQ("ab", std::string(bytes.begin(), bytes.end()));
 }
+
+TEST(ResponseDecode, TagLookupKeepsCursorForMissingAndTruncatedFields)
+{
+	TarsOutputStream<BufferWriter> out;
+	out.write(Int32(15), 15);
+	out.write(Int32(42), 255);
+	const char end = TarsHeadeStructEnd;
+	out.writeBuf(&end, 1);
+	TarsInputStream<BufferReader> in;
+	in.setBuffer(out.getBuffer(), out.getLength());
+	Int32 value = -1;
+	in.read(value, 14, false);
+	EXPECT_EQ(-1, value);
+	EXPECT_EQ(0u, in.tellp());
+	in.read(value, 15);
+	EXPECT_EQ(15, value);
+	EXPECT_EQ(3u, in.tellp());
+	in.read(value, 255);
+	EXPECT_EQ(42, value);
+	in.read(value, 0, false);
+	EXPECT_EQ(42, value);
+	EXPECT_EQ(out.getLength() - 1, in.tellp());
+	in.skipToStructEnd();
+	EXPECT_TRUE(in.hasEnd());
+
+	in.setBuffer(out.getBuffer(), 1);
+	in.read(value, 15, false);
+	EXPECT_EQ(42, value);
+	EXPECT_EQ(0u, in.tellp());
+	EXPECT_THROW(in.read(value, 15), TarsDecodeRequireNotExist);
+}
+
+TEST(ResponseDecode, Int32ListFastPathKeepsAcceptedWireEncodings)
+{
+	TarsOutputStream<BufferWriter> out;
+	const std::vector<Int32> values{0, -100, -300, 40000, -70000};
+	out.write(values, 0);
+	out.write(Int32(42), 1);
+	TarsInputStream<BufferReader> in;
+	in.setBuffer(out.getBuffer(), out.getLength());
+	std::vector<Int32> decoded;
+	in.read(decoded, 0);
+	EXPECT_EQ(values, decoded);
+	Int32 next = 0;
+	in.read(next, 1);
+	EXPECT_EQ(42, next);
+
+	const char extended[] = {9, 0, 1, static_cast<char>(0xf0), 0, 7};
+	in.setBuffer(extended, sizeof(extended));
+	in.read(decoded, 0);
+	EXPECT_EQ(std::vector<Int32>{7}, decoded);
+	const char truncated[] = {9, 0, 1, 2, 0, 1};
+	in.setBuffer(truncated, sizeof(truncated));
+	EXPECT_THROW(in.read(decoded, 0), TarsDecodeException);
+}
+
 TEST(ResponseDecode, ScalarWireFormatAndUnalignedRead)
 {
 	TarsOutputStream<BufferWriter> os;

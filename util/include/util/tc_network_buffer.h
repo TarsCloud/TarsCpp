@@ -21,6 +21,8 @@
 #include <functional>
 #include <iostream>
 #include <memory>
+#include <atomic>
+#include <array>
 #include "util/tc_platform.h"
 #include "util/tc_socket.h"
 
@@ -86,6 +88,8 @@ public:
 	/**
 	   * buffer
 	   */
+	class BufferSlice;
+
 	class UTIL_DLL_API Buffer
 	{
 	public:
@@ -102,16 +106,17 @@ public:
 		 */
 		Buffer(const char *buff, size_t len) { addBuffer(buff,len); }
 
+		explicit Buffer(std::vector<char>&& data)
+			: _buffer(data.data()), _writeIdx(data.size()), _capacity(data.size()),
+			  _vectorStorage(new std::vector<char>(std::move(data)))
+		{}
+
 		/**
 		 * 析构函数
 		 */
 		~Buffer()
 		{
-			if(_buffer)
-			{
-				delete[] _buffer;
-				_buffer = NULL;
-			}
+			releaseStorage();
 		}
 
 		/**
@@ -302,6 +307,8 @@ public:
 		}
 
 		friend class TC_NetWorkBuffer;
+		friend class BufferSlice;
+		std::atomic<size_t> _pins{0};
 	protected:
 		/**
 		 * buffer pointer, 内存空间:[0, _capacity), 实际数据: [_readIdx, _writeIdx)
@@ -322,8 +329,61 @@ public:
 		 * 总内存空间
 		 */
 		size_t			_capacity 	= 1024*8;
+
+	private:
+		void releaseStorage()
+		{
+			if (_vectorStorage)
+				_vectorStorage.reset();
+			else
+				delete[] _buffer;
+			_buffer = nullptr;
+		}
+
+		std::unique_ptr<std::vector<char>> _vectorStorage;
 	};
 
+	using SendSegments = std::array<std::shared_ptr<Buffer>, 3>;
+
+	class BufferSlice
+	{
+	public:
+		BufferSlice() = default;
+		BufferSlice(BufferSlice&&) noexcept = default;
+		BufferSlice& operator=(BufferSlice&& other) noexcept
+		{
+			if (this != &other)
+			{
+				BufferSlice previous(std::move(*this));
+				_owner = std::move(other._owner);
+				data = other.data;
+				size = other.size;
+			}
+			return *this;
+		}
+
+		~BufferSlice()
+		{
+			if (_owner)
+				_owner->_pins.fetch_sub(1, std::memory_order_release);
+		}
+
+		explicit operator bool() const { return static_cast<bool>(_owner); }
+		const char* data = nullptr;
+		size_t size = 0;
+
+	private:
+		BufferSlice(const std::shared_ptr<Buffer>& owner, const char* data, size_t size)
+			: data(data), size(size), _owner(owner)
+		{
+			_owner->_pins.fetch_add(1, std::memory_order_relaxed);
+		}
+
+		std::shared_ptr<Buffer> _owner;
+		friend class TC_NetWorkBuffer;
+	};
+
+	using slice_protocol_functor = PACKET_TYPE (*)(TC_NetWorkBuffer&, BufferSlice&, vector<char>&);
 
 	typedef std::list<std::shared_ptr<Buffer>>::const_iterator buffer_list_iterator;
 
@@ -369,6 +429,12 @@ public:
 		const char* operator ->() const
 		{
 			return &current()->buffer()[_pos];
+		}
+
+		// Number of bytes available without moving to the next block.
+		size_t contiguousSize() const
+		{
+			return _offset < _buffer->_length ? current()->length() - _pos : 0;
 		}
 
 		buffer_iterator operator +(size_t n) const
@@ -716,6 +782,9 @@ public:
 	// Borrow a nonempty range until the next buffer mutation. Returns nullptr
 	// for an incomplete range or one spanning multiple blocks.
 	const char* getContiguousBuffer(size_t offset, size_t length) const;
+
+	// Keep a contiguous range valid while the receive buffer consumes or appends data.
+	BufferSlice pinContiguousBuffer(size_t offset, size_t length) const;
 
 	/**
 	 * 将链表上的所有buffer拼接起来

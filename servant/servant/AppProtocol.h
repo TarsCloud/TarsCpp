@@ -70,6 +70,25 @@ public:
         return TC_NetWorkBuffer::parseBinary4<TARS_NET_MIN_PACKAGE_SIZE, TARS_NET_MAX_PACKAGE_SIZE>(in, out);
     }
 
+    static TC_NetWorkBuffer::PACKET_TYPE parseSlice(TC_NetWorkBuffer& in,
+        TC_NetWorkBuffer::BufferSlice& slice, vector<char>& out)
+    {
+        slice = {};
+        if (in.getBufferLength() < sizeof(UInt32))
+            return TC_NetWorkBuffer::PACKET_LESS;
+        const UInt32 length = in.getValueOf4();
+        if (length < TARS_NET_MIN_PACKAGE_SIZE || length > TARS_NET_MAX_PACKAGE_SIZE)
+            return TC_NetWorkBuffer::PACKET_ERR;
+        if (in.getBufferLength() < length)
+            return TC_NetWorkBuffer::PACKET_LESS;
+
+        slice = in.pinContiguousBuffer(sizeof(UInt32), length - sizeof(UInt32));
+        if (!slice)
+            return parse(in, out);
+        in.moveHeader(length);
+        return TC_NetWorkBuffer::PACKET_FULL;
+    }
+
     /**
      *
      * @param T
@@ -145,6 +164,8 @@ public:
      * 注意: 转换后os无效了, 数据被置换到shared_ptr<TC_NetWorkBuffer::Buffer>
      */ 
     static shared_ptr<TC_NetWorkBuffer::Buffer> toBuffer(TarsOutputStream<BufferWriter> &os);
+    static TC_NetWorkBuffer::SendSegments encodeSegments(ResponsePacket& packet);
+    static TC_NetWorkBuffer::SendSegments encodeSegments(RequestPacket& packet);
     static shared_ptr<TC_NetWorkBuffer::Buffer> http1Request(tars::RequestPacket& request, TC_Transceiver *);
     static TC_NetWorkBuffer::PACKET_TYPE http1Response(TC_NetWorkBuffer &in, ResponsePacket& done);
 
@@ -313,6 +334,8 @@ public:
 	}
 
     static TC_NetWorkBuffer::PACKET_TYPE totalResponseLen(TC_NetWorkBuffer &in, ResponsePacket &rsp, uint32_t iMinLength, uint32_t iMaxLength);
+
+    static bool isIncompleteResponse(const TC_NetWorkBuffer& in, const response_protocol& parse);
 
 public:
     request_protocol requestFunc;

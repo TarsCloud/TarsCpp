@@ -754,7 +754,12 @@ void TC_EpollServer::Connection::onRequestCallback(TC_Transceiver *trans)
 
 //        LOG_CONSOLE_DEBUG << string((*it)->buffer()->buffer(), (*it)->buffer()->length()) << ", message:" << _messages.size() << endl;
 
-        TC_Transceiver::ReturnStatus iRet = _trans->sendRequest((*it)->buffer(), (*it)->getRecvContext()->addr());
+        auto& data = *it;
+        auto* segments = data->segments();
+        const size_t queuedLength = segments ? data->length() : 0;
+        TC_Transceiver::ReturnStatus iRet = segments
+            ? _trans->sendRequest(*segments, data->getRecvContext()->addr())
+            : _trans->sendRequest(data->buffer(), data->getRecvContext()->addr());
 
         if (iRet == TC_Transceiver::eRetError)
         {
@@ -763,7 +768,7 @@ void TC_EpollServer::Connection::onRequestCallback(TC_Transceiver *trans)
 
         if(iRet != TC_Transceiver::eRetNotSend)
         {
-            _messageSize -= (*it)->buffer()->length();
+            _messageSize -= segments ? queuedLength : data->length();
 
             _messages.erase(it);
         }
@@ -805,14 +810,19 @@ TC_NetWorkBuffer::PACKET_TYPE TC_EpollServer::Connection::onParserCallback(TC_Ne
     rbuf.setConnection(this);
 
     vector<char> ro;
-
-    TC_NetWorkBuffer::PACKET_TYPE ret = _pBindAdapter->getProtocol()(rbuf, ro);
+    TC_NetWorkBuffer::BufferSlice slice;
+    auto sliceProtocol = _pBindAdapter->getSliceProtocol();
+    TC_NetWorkBuffer::PACKET_TYPE ret = sliceProtocol
+        ? sliceProtocol(rbuf, slice, ro) : _pBindAdapter->getProtocol()(rbuf, ro);
 
     if (ret == TC_NetWorkBuffer::PACKET_FULL)
     {
         auto recv = std::make_shared<RecvContext>(_netThread->getIndex(), getId(), trans->getClientAddr(), getfd(), _pBindAdapter->shared_from_this());
 
-        recv->buffer().swap(ro);
+        if (slice)
+            recv->setBufferSlice(std::move(slice));
+        else
+            recv->buffer().swap(ro);
 
         //收到完整的包才算
         this->_bEmptyConn = false;
@@ -1002,13 +1012,12 @@ int TC_EpollServer::Connection::send(const shared_ptr<SendContext> &sc)
 
     //队列为空, 直接发送, 发送失败进队列
     //队列不为空, 直接进队列
-    const shared_ptr<TC_NetWorkBuffer::Buffer>& buff = sc->buffer();
-
-//    LOG_CONSOLE_DEBUG << string(buff->buffer(), buff->length()) << ", message:" << _messages.size() << endl;
-
     if(_messages.empty())
     {
-        _trans->sendRequest(buff, sc->getRecvContext()->addr());
+        if (auto* segments = sc->segments())
+            _trans->sendRequest(*segments, sc->getRecvContext()->addr());
+        else
+            _trans->sendRequest(sc->buffer(), sc->getRecvContext()->addr());
     }
 
     //网络句柄无效了, 返回-1, 上层会关闭连接
@@ -1018,9 +1027,10 @@ int TC_EpollServer::Connection::send(const shared_ptr<SendContext> &sc)
     }
 
     //数据没有发送完
-    if(!buff->empty())
+    const size_t queuedLength = sc->length();
+    if(queuedLength)
     {
-        _messageSize += buff->length();
+        _messageSize += queuedLength;
 
         _messages.push_back(sc);
     }
@@ -1638,10 +1648,18 @@ void TC_EpollServer::BindAdapter::setQueueTimeout(int t)
 void TC_EpollServer::BindAdapter::setProtocol(const TC_NetWorkBuffer::protocol_functor &pf, int iHeaderLen, const TC_EpollServer::header_filter_functor &hf)
 {
     _pf = pf;
+    _sliceProtocol = nullptr;
 
     _hf = hf;
 
     _iHeaderLen = iHeaderLen;
+}
+
+void TC_EpollServer::BindAdapter::setProtocolWithSlice(
+    const TC_NetWorkBuffer::protocol_functor& pf, TC_NetWorkBuffer::slice_protocol_functor slice)
+{
+    setProtocol(pf);
+    _sliceProtocol = slice;
 }
 
 //////////////////////////////NetThread//////////////////////////////////
@@ -2540,7 +2558,7 @@ void TC_EpollServer::close(const shared_ptr<RecvContext> & data)
 
 void TC_EpollServer::send(const shared_ptr<SendContext> & data)
 {
-    if(data->buffer()->empty())
+    if(!data->length())
         return;
 
     auto adapter = data->getRecvContext()->adapter();

@@ -42,8 +42,7 @@ void TC_NetWorkBuffer::Buffer::alloc(size_t len)
 		_capacity = len;
 		if(_buffer)
 		{
-			delete[] _buffer;
-			_buffer = NULL;
+			releaseStorage();
 		}
 	}
 
@@ -93,7 +92,7 @@ void TC_NetWorkBuffer::Buffer::expansion(size_t len)
 				_readIdx = 0;
 			}
 			//删除之前空间
-			delete[]_buffer;
+			releaseStorage();
 		}
 
 		_buffer = p;
@@ -126,7 +125,7 @@ void TC_NetWorkBuffer::Buffer::addBuffer(const char *buff, size_t len)
 		if (unread)
 			memcpy(next, buffer(), unread);
 		memcpy(next + unread, buff, len);
-		delete[] _buffer;
+		releaseStorage();
 		_buffer = next;
 		_readIdx = 0;
 		_writeIdx = required;
@@ -142,10 +141,7 @@ void TC_NetWorkBuffer::Buffer::addBuffer(const char *buff, size_t len)
 
 void TC_NetWorkBuffer::Buffer::replaceBuffer(const char *buff, size_t len)
 {
-	if(_buffer)
-	{
-		delete [] _buffer;
-	}
+	releaseStorage();
 
 	_buffer  = buff;
 	_readIdx = 0;
@@ -236,7 +232,8 @@ shared_ptr<TC_NetWorkBuffer::Buffer> TC_NetWorkBuffer::getOrCreateBuffer(size_t 
 	if (last->left() >= minCapacity)
 		return last;
 
-	if (last->capacity() - last->length() >= minCapacity && last->length() * 3 < last->capacity())
+	if (last->_pins.load(std::memory_order_acquire) == 0 &&
+		last->capacity() - last->length() >= minCapacity && last->length() * 3 < last->capacity())
 	{
 		last->compact();
 		return last;
@@ -383,6 +380,18 @@ const char* TC_NetWorkBuffer::getContiguousBuffer(size_t offset, size_t length) 
 		block = (it++)->get();
 	}
 	return length <= block->length() - offset ? block->buffer() + offset : nullptr;
+}
+
+TC_NetWorkBuffer::BufferSlice TC_NetWorkBuffer::pinContiguousBuffer(size_t offset, size_t length) const
+{
+	if (!length || offset > _length || length > _length - offset)
+		return {};
+
+	buffer_iterator position(this, offset);
+	if (position.contiguousSize() >= length)
+		return BufferSlice(position._it == _remaining.end() ? _first : *position._it,
+		                   position.operator->(), length);
+	return {};
 }
 
 const char * TC_NetWorkBuffer::mergeBuffers()

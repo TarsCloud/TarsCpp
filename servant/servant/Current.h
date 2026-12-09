@@ -296,6 +296,8 @@ public:
 protected:
 
     friend class ServantHandle;
+    void sendResponseImpl(int iRet, ResponsePacket& response, const map<string, string>& status,
+                          const string& sResultDesc, bool movePayload);
 
     friend class Application;
 
@@ -313,9 +315,10 @@ protected:
 
     /**
      * 初始化
-     * @param sRecvBuffer
+     * @param buffer
+     * @param length
      */
-    void initialize(const vector<char> &sRecvBuffer);
+    void initialize(const char* buffer, size_t length);
 
 //    /**
 //     * 服务端上报状态，针对单向调用及TUP调用

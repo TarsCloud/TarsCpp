@@ -255,9 +255,13 @@ TC_NetWorkBuffer::PACKET_TYPE AdapterProxy::onParserCallback(TC_NetWorkBuffer& b
 
     try
     {
+        const auto& parse = _objectProxy->getRootServantProxy()->tars_get_protocol().responseFunc;
+        if (ProxyProtocol::isIncompleteResponse(buff, parse))
+            return TC_NetWorkBuffer::PACKET_LESS;
+
         shared_ptr<ResponsePacket> rsp = std::make_shared<ResponsePacket>();
 
-        TC_NetWorkBuffer::PACKET_TYPE ret = _objectProxy->getRootServantProxy()->tars_get_protocol().responseFunc(buff, *rsp.get());
+        TC_NetWorkBuffer::PACKET_TYPE ret = parse(buff, *rsp);
 
         if(ret == TC_NetWorkBuffer::PACKET_FULL || ret == TC_NetWorkBuffer::PACKET_FULL_CLOSE)
         {

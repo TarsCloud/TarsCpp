@@ -1011,7 +1011,7 @@ void Application::initializeAdapter()
 
         lsPtr->setProtocolName("tars");
 
-        lsPtr->setProtocol(AppProtocol::parse);
+        lsPtr->setProtocolWithSlice(AppProtocol::parse, AppProtocol::parseSlice);
 
         adapters.push_back(lsPtr);
 
@@ -1514,7 +1514,7 @@ vector<TC_EpollServer::BindAdapterPtr> Application::createAdapter()
 
             if (bindAdapter->isTarsProtocol())
             {
-                bindAdapter->setProtocol(AppProtocol::parse);
+                bindAdapter->setProtocolWithSlice(AppProtocol::parse, AppProtocol::parseSlice);
             }
 
             //校验ssl正常初始化

@@ -4,6 +4,10 @@
 #include "util/tc_openssl.h"
 #endif
 #include <sstream>
+#include <climits>
+#if TARGET_PLATFORM_LINUX
+#include <sys/uio.h>
+#endif
 
 namespace tars
 {
@@ -673,12 +677,7 @@ void TC_Transceiver::doRequest()
 	//buf不为空,先发送buffer的内容
 	while (!_sendBuffer.empty())
 	{
-		auto data = _sendBuffer.getBufferPointer();
-		assert(data.first != NULL && data.second != 0);
-
-//        LOG_CONSOLE_DEBUG << "doRequest buff :" << string(data.first, (uint32_t)data.second) << endl;
-
-		int iRet = this->send(data.first, (uint32_t)data.second, 0);
+		int iRet = sendPendingBuffers();
 
 		if (iRet <= 0)
 		{
@@ -762,29 +761,101 @@ TC_Transceiver::sendRequest(const shared_ptr<TC_NetWorkBuffer::Buffer>& buff, co
 //	LOG_CONSOLE_DEBUG << _sendBuffer.getBufferLength() << endl;
 
 	_lastAddr = addr;
-	do
+	return flushPendingBuffers();
+}
+
+TC_Transceiver::ReturnStatus TC_Transceiver::sendRequest(TC_NetWorkBuffer::SendSegments& segments,
+                                                       const TC_Socket::addr_type& addr)
+{
+	if (!_sendBuffer.empty() || eConnected != _connStatus ||
+	    (_proxyInfo && !_proxyInfo->isSuccess()) ||
+	    (_ep.isTcp() && _ep.getAuthType() == TC_Endpoint::AUTH_TYPELOCAL && _authState != eAuthSucc))
+		return eRetNotSend;
+
+#if TARGET_PLATFORM_LINUX
+	if (_ep.isTcp() && !isSSL())
 	{
-		auto data = _sendBuffer.getBufferPointer();
-
-		int iRet = this->send(data.first, (uint32_t)data.second, 0);
-		if (iRet < 0)
+		try
 		{
-			if (!isValid())
-			{
-				_sendBuffer.clearBuffers();
-				return eRetError;
-			}
-			else
-			{
-				return eRetFull;
-			}
+			for (const auto& segment : segments)
+				if (segment)
+					_sendBuffer.addBuffer(segment);
 		}
+		catch (...)
+		{
+			_sendBuffer.clearBuffers();
+			throw;
+		}
+		segments = {};
+		_lastAddr = addr;
+		return flushPendingBuffers();
+	}
+#endif
 
-		_sendBuffer.moveHeader(iRet);
-//		assert(iRet != 0);
-	} while (!_sendBuffer.empty());
+	auto contiguous = std::make_shared<TC_NetWorkBuffer::Buffer>();
+	size_t size = 0;
+	for (const auto& segment : segments)
+		if (segment)
+			size += segment->length();
+	contiguous->alloc(size);
+	for (const auto& segment : segments)
+		if (segment)
+			contiguous->addBuffer(segment->buffer(), segment->length());
+	const auto status = sendRequest(contiguous, addr);
+	if (status != eRetNotSend)
+		segments = {};
+	return status;
+}
 
+TC_Transceiver::ReturnStatus TC_Transceiver::flushPendingBuffers()
+{
+	while (!_sendBuffer.empty())
+	{
+		const int sent = sendPendingBuffers();
+		if (sent <= 0)
+		{
+			if (isValid())
+				return eRetFull;
+			_sendBuffer.clearBuffers();
+			return eRetError;
+		}
+		_sendBuffer.moveHeader(sent);
+	}
 	return eRetOk;
+}
+
+int TC_Transceiver::sendPendingBuffers()
+{
+#if TARGET_PLATFORM_LINUX
+	if (_ep.isTcp() && !isSSL() && _sendBuffer.listSize() > 1 && eConnected == _connStatus)
+	{
+		iovec ranges[3];
+		size_t count = 0;
+		size_t remaining = INT_MAX;
+		for (auto it = _sendBuffer.begin(), end = _sendBuffer.end();
+		     it != end && count < 3 && remaining; ++count)
+		{
+			const size_t length = std::min(remaining, it.contiguousSize());
+			ranges[count].iov_base = it.operator->();
+			ranges[count].iov_len = length;
+			remaining -= length;
+			it += length;
+		}
+		msghdr message{};
+		message.msg_iov = ranges;
+		message.msg_iovlen = count;
+		int sent;
+		do
+		{
+			sent = static_cast<int>(::sendmsg(_fd, &message, MSG_NOSIGNAL));
+		} while (sent < 0 && errno == EINTR);
+		if (sent < 0 && !TC_Socket::isPending())
+			tcpClose(false, CR_SEND, "TC_TCPTransceiver::sendmsg, " + _desc + ", fd:" + TC_Common::tostr(_fd));
+		return sent;
+	}
+#endif
+	const auto data = _sendBuffer.getBufferPointer();
+	return send(data.first, static_cast<uint32_t>(data.second), 0);
 }
 
 

@@ -627,7 +627,7 @@ void ServantHandle::handleTarsProtocol(const CurrentPtr &current)
     //单向调用或者业务不需要同步返回
     if (current->isResponse())
     {
-        current->sendResponse(ret, response, {}, sResultDesc);
+        current->sendResponseImpl(ret, response, {}, sResultDesc, true);
     }
 
 }

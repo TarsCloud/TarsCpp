@@ -188,7 +188,8 @@ void Current::initialize(const shared_ptr<TC_EpollServer::RecvContext> &data)
 
     if (_isTars)
     {
-        initialize(_data->buffer());
+        const auto body = _data->bufferView();
+        initialize(body.first, body.second);
     }
     else
     {
@@ -203,11 +204,11 @@ void Current::initializeClose(const shared_ptr<TC_EpollServer::RecvContext> &dat
     _request.sServantName = this->_servantHandle->getServant()->getName();
 }
 
-void Current::initialize(const vector<char>& sRecvBuffer)
+void Current::initialize(const char* buffer, size_t length)
 {
     TarsInputStream<BufferReader> is;
 
-    is.setBuffer(sRecvBuffer.data(), sRecvBuffer.size());
+    is.setBuffer(buffer, length);
 
     _request.readFrom(is);
 }
@@ -229,7 +230,7 @@ void Current::sendResponse(int iRet, const vector<char> &buff)
 
 	ResponsePacket response;
 	response.sBuffer = buff;
-	sendResponse(iRet, response, {}, "");
+	sendResponseImpl(iRet, response, {}, "", true);
 }
 
 void Current::sendResponse(int iRet, const string &buff)
@@ -242,7 +243,7 @@ void Current::sendResponse(int iRet, const string &buff)
 
     ResponsePacket response;
     response.sBuffer.assign(buff.begin(), buff.end());
-    sendResponse(iRet, response, {}, "");
+    sendResponseImpl(iRet, response, {}, "", true);
 }
 
 void Current::sendResponse(int iRet)
@@ -255,17 +256,44 @@ void Current::sendResponse(int iRet, tars::TarsOutputStream<tars::BufferWriterVe
 {
 	ResponsePacket response;
 	os.swap(response.sBuffer);
-	sendResponse(iRet, response, {}, "");
+	sendResponseImpl(iRet, response, {}, "", true);
 }
 
 void Current::sendResponse(int iRet, tup::UniAttribute<tars::BufferWriterVector, tars::BufferReader>& attr)
 {
 	ResponsePacket response;
 	attr.encode(response.sBuffer);
-	sendResponse(iRet, response, {}, "");
+	sendResponseImpl(iRet, response, {}, "", true);
 }
 
 void Current::sendResponse(int iRet, ResponsePacket &response,  const map<string, string>& status, const string & sResultDesc)
+{
+    sendResponseImpl(iRet, response, status, sResultDesc, false);
+}
+
+namespace
+{
+template<typename Packet>
+void encodeResponse(TC_EpollServer::SendContext& send, Packet& packet, bool useSegments)
+{
+    if (useSegments)
+    {
+        send.setSegments(ProxyProtocol::encodeSegments(packet));
+        return;
+    }
+
+    UInt32 length = 0;
+    TarsOutputStream<BufferWriter> out;
+    out.writeBuf(reinterpret_cast<const char*>(&length), sizeof(length));
+    packet.writeTo(out);
+    length = htonl(static_cast<UInt32>(out.getLength()));
+    std::memcpy(out._buf, &length, sizeof(length));
+    send.setBuffer(ProxyProtocol::toBuffer(out));
+}
+}
+
+void Current::sendResponseImpl(int iRet, ResponsePacket& response, const map<string, string>& status,
+                               const string& sResultDesc, bool movePayload)
 {
     _ret = iRet;
 
@@ -277,12 +305,18 @@ void Current::sendResponse(int iRet, ResponsePacket &response,  const map<string
 
 	shared_ptr<TC_EpollServer::SendContext> send = _data->createSendContext();
 
-	Int32 iHeaderLen = 0;
+    bool useSegments = false;
+#if TARGET_PLATFORM_LINUX
+    constexpr size_t minPayloadSize = 16 * 1024;
+    if ((movePayload || _request.iVersion == TUPVERSION) &&
+        response.sBuffer.size() >= minPayloadSize &&
+        response.sBuffer.size() <= TARS_NET_MAX_PACKAGE_SIZE)
+    {
+        const auto adapter = _data->adapter();
+        useSegments = adapter && adapter->getEndpoint().isTcp() && !adapter->getEndpoint().isSSL();
+    }
+#endif
 
-	TarsOutputStream<BufferWriter> os;
-
-	//先预留4个字节长度
-	os.writeBuf((const char *)&iHeaderLen, sizeof(iHeaderLen));
 
     if (_request.iVersion != TUPVERSION)
     {
@@ -305,7 +339,7 @@ void Current::sendResponse(int iRet, ResponsePacket &response,  const map<string
                    << _request.sFuncName << "|"
                    << response.iRequestId << endl);
 
-        response.writeTo(os);
+        encodeResponse(*send, response, useSegments);
     }
     else
     {
@@ -351,16 +385,8 @@ void Current::sendResponse(int iRet, ResponsePacket &response,  const map<string
                    << _request.sFuncName << "|"
                    << tupResponse.iRequestId << endl);
 
-	    tupResponse.writeTo(os);
+	    encodeResponse(*send, tupResponse, useSegments);
     }
-
-	assert(os.getLength() >= 4);
-
-	iHeaderLen = htonl((int)(os.getLength()));
-
-	memcpy((void*)os.getBuffer(), (const char *)&iHeaderLen, sizeof(iHeaderLen));
-
-	send->setBuffer(ProxyProtocol::toBuffer(os));
 
     {
         StatReport *stat = _servantHandle->getApplication()->getApplicationCommunicator()->getStatReport();
