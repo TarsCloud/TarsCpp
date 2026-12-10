@@ -25,6 +25,7 @@
 #include <array>
 #include "util/tc_platform.h"
 #include "util/tc_socket.h"
+#include "util/tc_tls_pool.h"
 
 /////////////////////////////////////////////////
 /**
@@ -110,6 +111,11 @@ public:
 			: _buffer(data.data()), _writeIdx(data.size()), _capacity(data.size()),
 			  _vectorStorage(new std::vector<char>(std::move(data)))
 		{}
+
+		static inline shared_ptr<Buffer> makePooled()
+		{
+			return makePooledShared<Buffer>();
+		}
 
 		/**
 		 * 析构函数
@@ -331,16 +337,19 @@ public:
 		size_t			_capacity 	= 1024*8;
 
 	private:
+		static constexpr size_t INLINE_CAPACITY = 256;
+
 		void releaseStorage()
 		{
 			if (_vectorStorage)
 				_vectorStorage.reset();
-			else
+			else if (_buffer != _inlineBuf)
 				delete[] _buffer;
 			_buffer = nullptr;
 		}
 
 		std::unique_ptr<std::vector<char>> _vectorStorage;
+		char _inlineBuf[INLINE_CAPACITY];
 	};
 
 	using SendSegments = std::array<std::shared_ptr<Buffer>, 3>;

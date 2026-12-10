@@ -23,6 +23,37 @@
 
 namespace tars
 {
+namespace
+{
+struct CurrentPool
+{
+    static constexpr size_t MAX_CACHED = 64;
+    std::vector<Current*> items;
+    bool alive = true;
+
+    CurrentPool()
+    {
+        items.reserve(32);
+    }
+
+    ~CurrentPool()
+    {
+        alive = false;
+        for (Current* p : items)
+        {
+            delete p;
+        }
+        items.clear();
+    }
+
+    static CurrentPool& instance()
+    {
+        thread_local CurrentPool tl_pool;
+        return tl_pool;
+    }
+};
+} // namespace
+
 //////////////////////////////////////////////////////////////////
 Current::Current(const shared_ptr<ServantHandle> & pServantHandle)
     : _servantHandle(pServantHandle)
@@ -30,8 +61,73 @@ Current::Current(const shared_ptr<ServantHandle> & pServantHandle)
     , _ret(0)
 //    , _reportStat(true)
     , _traceCall(false)
-
+    , _ownerTid(detail::currentTlsPoolTid())
 {
+}
+
+CurrentPtr Current::acquire(const shared_ptr<ServantHandle> &pServantHandle)
+{
+    auto& pool = CurrentPool::instance();
+    Current* p = nullptr;
+    if (pool.alive && !pool.items.empty())
+    {
+        p = pool.items.back();
+        pool.items.pop_back();
+        p->_servantHandle = pServantHandle;
+        p->_response = true;
+        p->_ret = 0;
+        p->_isTars = false;
+        p->_traceCall = false;
+    }
+    else
+    {
+        p = new Current(pServantHandle);
+    }
+#ifdef TARS_STD_SHARED_PTR
+    return CurrentPtr(p, [](Current* c) { if (c) c->destroySelf(); });
+#else
+    return CurrentPtr(p);
+#endif
+}
+
+void Current::destroySelf()
+{
+    if (_ownerTid == detail::currentTlsPoolTid())
+    {
+        auto& pool = CurrentPool::instance();
+        if (pool.alive && pool.items.size() < CurrentPool::MAX_CACHED)
+        {
+            _data.reset();
+            _servantHandle.reset();
+            _request.resetDefautlt();
+            if (_request.sBuffer.capacity() > 4096)
+            {
+                vector<char>().swap(_request.sBuffer);
+            }
+            if (!_responseContext.empty())
+            {
+                _responseContext.clear();
+            }
+            if (!_cookie.empty())
+            {
+                _cookie.clear();
+            }
+            if (!_traceKey.empty())
+            {
+                _traceKey.clear();
+            }
+            _reqTime.setDispatchTimeStamp(0);
+            _reqTime.setFinishTimeStamp(0);
+            _response = true;
+            _ret = 0;
+            _isTars = false;
+            _traceCall = false;
+            resetRefCount();
+            pool.items.push_back(this);
+            return;
+        }
+    }
+    delete this;
 }
 
 Current::~Current()
@@ -282,6 +378,22 @@ void encodeResponse(TC_EpollServer::SendContext& send, Packet& packet, bool useS
         return;
     }
 
+    if (packet.sBuffer.size() <= 200)
+    {
+        thread_local TarsOutputStream<BufferWriter> tl_out;
+        tl_out.reset();
+        UInt32 length = 0;
+        tl_out.writeBuf(reinterpret_cast<const char*>(&length), sizeof(length));
+        packet.writeTo(tl_out);
+        const size_t totalLen = tl_out.getLength();
+        length = htonl(static_cast<UInt32>(totalLen));
+        std::memcpy(tl_out._buf, &length, sizeof(length));
+        auto buff = TC_NetWorkBuffer::Buffer::makePooled();
+        buff->addBuffer(tl_out.getBuffer(), totalLen);
+        send.setBuffer(buff);
+        return;
+    }
+
     UInt32 length = 0;
     TarsOutputStream<BufferWriter> out;
     out.writeBuf(reinterpret_cast<const char*>(&length), sizeof(length));
@@ -328,8 +440,14 @@ void Current::sendResponseImpl(int iRet, ResponsePacket& response, const map<str
 		{
 			response.status.emplace(e);
 		}
-        response.context        = _responseContext;
-        response.sResultDesc    = sResultDesc;
+        if (!_responseContext.empty())
+        {
+            response.context = _responseContext;
+        }
+        if (!sResultDesc.empty())
+        {
+            response.sResultDesc = sResultDesc;
+        }
 
         response.iRet           = iRet;
 

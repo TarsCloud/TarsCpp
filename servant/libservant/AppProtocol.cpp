@@ -37,7 +37,7 @@ namespace
 {
 shared_ptr<TC_NetWorkBuffer::Buffer> takeBuffer(BufferWriter& os)
 {
-	shared_ptr<TC_NetWorkBuffer::Buffer> buff = std::make_shared<TC_NetWorkBuffer::Buffer>();
+	shared_ptr<TC_NetWorkBuffer::Buffer> buff = TC_NetWorkBuffer::Buffer::makePooled();
 
 	buff->replaceBuffer(os.getBuffer(), os.getLength());
 	os._buf = NULL;
@@ -76,7 +76,7 @@ TC_NetWorkBuffer::SendSegments encodePacketSegments(Packet& packet)
 	const UInt32 wireLength = htonl(static_cast<UInt32>(length));
 	std::memcpy(out.prefix._buf, &wireLength, sizeof(wireLength));
 	return {{takeBuffer(out.prefix),
-	         std::make_shared<TC_NetWorkBuffer::Buffer>(std::move(packet.sBuffer)),
+	         makePooledShared<TC_NetWorkBuffer::Buffer>(std::move(packet.sBuffer)),
 	         out.getLength() ? takeBuffer(out) : nullptr}};
 }
 }

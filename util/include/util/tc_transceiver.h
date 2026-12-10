@@ -514,6 +514,36 @@ protected:
     int sendPendingBuffers();
     ReturnStatus flushPendingBuffers();
 
+public:
+    /**
+     * Begin deferring plain-TCP send flushes into `_sendBuffer` so multiple pipelined
+     * responses can be written in a single `sendmsg` (`iovec[64]`) syscall.
+     */
+    void beginBatchSend();
+
+    /**
+     * End batching and flush any accumulated buffers in `_sendBuffer`.
+     */
+    ReturnStatus endBatchSend();
+
+    struct BatchSendGuard
+    {
+        TC_Transceiver* trans;
+        bool active;
+        BatchSendGuard(TC_Transceiver* t, bool enable) : trans(t), active(enable && t != nullptr)
+        {
+            if (active)
+                trans->beginBatchSend();
+        }
+        ~BatchSendGuard()
+        {
+            if (active)
+                trans->endBatchSend();
+        }
+    };
+
+protected:
+
     /*
      * 网络接收接口
      * @param buf
@@ -581,6 +611,9 @@ protected:
      * 连接状态
      */
     ConnectStatus            _connStatus;
+
+    bool                     _batching = false;
+    bool                     _batchFull = false;
 
     /*
      * openssl

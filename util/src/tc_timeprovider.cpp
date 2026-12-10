@@ -56,7 +56,7 @@ uint64_t TC_TimeProvider::GetCycleCount()
     return (((uint64_t)hi << 32) | lo);
 #elif defined(__aarch64__)
 uint64_t cntvct;
-    asm volatile ("isb; mrs %0, cntvct_el0; isb; " : "=r" (cntvct) :: "memory");
+    asm volatile ("mrs %0, cntvct_el0" : "=r" (cntvct));
     return cntvct;
 #else
 #warning No high-precision counter available for your OS/arch
@@ -90,18 +90,11 @@ uint64_t TC_TimeProvider::GetCycleCount()
 void TC_TimeProvider::getNow(timeval *tv)
 {
 #if TARGET_PLATFORM_IOS || TARGET_PLATFORM_LINUX
-    if(GetCycleCount() != 0)
+    if (_use_tsc && _cpu_cycle > 0)
     {
         int idx = _buf_idx;
         *tv = _t[idx];
-        if (fabs(_cpu_cycle - 0) < 0.0001 && _use_tsc)
-        {
-            addTimeOffset(*tv, idx);
-        }
-        else
-        {
-            TC_Common::gettimeofday(*tv);
-        }
+        addTimeOffset(*tv, idx);
     }
     else
     {
@@ -184,7 +177,14 @@ void TC_TimeProvider::setTsc(timeval& tt)
         time_t sptime   = (tt.tv_sec -  last_tt.tv_sec) * 1000 * 1000 + (tt.tv_usec - last_tt.tv_usec);
 
         //时间间隔/cpu计数次数, 得到cpu一次的周期时间
-        _cpu_cycle      = (double)sptime / (current_tsc - _tsc[_buf_idx]);
+        if (current_tsc > _tsc[_buf_idx] && sptime > 0)
+        {
+            _cpu_cycle  = (double)sptime / (current_tsc - _tsc[_buf_idx]);
+        }
+        else
+        {
+            _cpu_cycle  = 0;
+        }
 
         last_tsc        = current_tsc;
     }
@@ -206,6 +206,10 @@ void TC_TimeProvider::addTimeOffset(timeval& tt, const int &idx)
         return;
     }
 //	cout << "addTimeOffset:" << offset << ", " << _cpu_cycle << ", t:" << t << endl;
+    if (offset < 0)
+    {
+        offset = 0;
+    }
     tt.tv_usec += offset;
     while (tt.tv_usec >= 1000000) { tt.tv_usec -= 1000000; tt.tv_sec++;}
 }

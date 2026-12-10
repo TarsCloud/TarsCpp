@@ -314,6 +314,48 @@ TEST(ResponseDecode, SegmentedSendResumesAcrossPartialWriteAndKeepsOrder)
 	EXPECT_EQ(wire + nextWire, received);
 	EXPECT_TRUE(transceiver.getSendBuffer().empty());
 }
+
+TEST(ResponseDecode, BatchSendCoalescesAndFlushesInOrder)
+{
+	int descriptors[2];
+	ASSERT_EQ(0, ::socketpair(AF_UNIX, SOCK_STREAM, 0, descriptors));
+	TC_Socket::setblock(descriptors[0], false);
+	TC_Socket::setblock(descriptors[1], false);
+	const auto closePeer = [](int* fd) { ::close(*fd); };
+	std::unique_ptr<int, decltype(closePeer)> peer(&descriptors[1], closePeer);
+	TC_Epoller epoller;
+	TC_Endpoint endpoint;
+	endpoint.parse("tcp -h 127.0.0.1 -p 12345");
+	TestTcpTransceiver transceiver(&epoller, endpoint, descriptors[0]);
+
+	TC_Socket::addr_type address;
+	std::string expected;
+	{
+		TC_Transceiver::BatchSendGuard guard(&transceiver, true);
+		for (int i = 0; i < 60; ++i)
+		{
+			auto buff = TC_NetWorkBuffer::Buffer::makePooled();
+			const std::string msg = "msg-" + std::to_string(i) + ";";
+			buff->addBuffer(msg);
+			expected += msg;
+			const auto st = transceiver.sendRequest(buff, address);
+			ASSERT_TRUE(st == TC_Transceiver::eRetOk || st == TC_Transceiver::eRetFull);
+		}
+	}
+
+	std::string received;
+	for (int attempt = 0; attempt < 200 && received.size() < expected.size(); ++attempt)
+	{
+		char bytes[4096];
+		ssize_t count;
+		while ((count = ::recv(*peer, bytes, sizeof(bytes), 0)) > 0)
+			received.append(bytes, static_cast<size_t>(count));
+		if (received.size() < expected.size())
+			transceiver.doRequest();
+	}
+	EXPECT_EQ(expected, received);
+	EXPECT_TRUE(transceiver.getSendBuffer().empty());
+}
 #endif
 
 TEST(ResponseDecode, PreflightRecognizesIncompleteBuiltInFrames)
