@@ -90,16 +90,33 @@ uint64_t TC_TimeProvider::GetCycleCount()
 void TC_TimeProvider::getNow(timeval *tv)
 {
 #if TARGET_PLATFORM_IOS || TARGET_PLATFORM_LINUX
-    if (_use_tsc && _cpu_cycle > 0)
+    if (_use_tsc.load(std::memory_order_relaxed))
     {
-        int idx = _buf_idx;
-        *tv = _t[idx];
-        addTimeOffset(*tv, idx);
+        for (int retry = 0; retry < 4; ++retry)
+        {
+            uint64_t s1 = _seq.load(std::memory_order_acquire);
+            if (s1 == 0 || (s1 & 1u) != 0)
+            {
+                continue;
+            }
+            timeval snap_tv = _snap_tv;
+            uint64_t snap_tsc = _snap_tsc;
+            double snap_cycle = _snap_cpu_cycle;
+            std::atomic_thread_fence(std::memory_order_acquire);
+            uint64_t s2 = _seq.load(std::memory_order_relaxed);
+            if (s1 == s2)
+            {
+                if (snap_cycle > 0)
+                {
+                    *tv = snap_tv;
+                    addTimeOffset(*tv, snap_tsc, snap_cycle);
+                    return;
+                }
+                break;
+            }
+        }
     }
-    else
-    {
-        TC_Common::gettimeofday(*tv);
-    }
+    TC_Common::gettimeofday(*tv);
 #else
 	TC_Common::gettimeofday(*tv);
 #endif
@@ -127,13 +144,23 @@ void TC_TimeProvider::run()
 
     while (!_terminate)
     {
-        timeval& tt = _t[!_buf_idx];
+        int nextIdx = !_buf_idx;
+        timeval& tt = _t[nextIdx];
 
         TC_Common::gettimeofday(tt);
 
         setTsc(tt);
 
-        _buf_idx = !_buf_idx;
+        uint64_t s = _seq.load(std::memory_order_relaxed);
+        _seq.store(s + 1, std::memory_order_relaxed);
+        std::atomic_thread_fence(std::memory_order_release);
+        _snap_tv = tt;
+        _snap_tsc = _tsc[nextIdx];
+        _snap_cpu_cycle = _cpu_cycle;
+        _seq.store(s + 2, std::memory_order_release);
+        _now_sec.store(tt.tv_sec, std::memory_order_relaxed);
+
+        _buf_idx = nextIdx;
 
         std::this_thread::sleep_for(std::chrono::milliseconds(10));
     }
@@ -158,54 +185,71 @@ void TC_TimeProvider::terminate()
 
 void TC_TimeProvider::setTsc(timeval& tt)
 {
+    (void)tt;
     uint64_t current_tsc = GetCycleCount();
+    uint64_t mono_us = (uint64_t)std::chrono::duration_cast<std::chrono::microseconds>(
+        std::chrono::steady_clock::now().time_since_epoch()).count();
 
     uint64_t& last_tsc   = _tsc[!_buf_idx];
-    timeval& last_tt     = _t[_buf_idx];
 
-    static bool first = true;
-    if (first)
+    if (_last_mono_us == 0)
     {
         //第一次进来
-        first = false;
         _cpu_cycle      = 0;
         last_tsc        = current_tsc;
+        _last_mono_us   = mono_us;
+        _last_cal_tsc   = current_tsc;
     }
     else
     {
-        //计算两次之间的间隔(us)
-        time_t sptime   = (tt.tv_sec -  last_tt.tv_sec) * 1000 * 1000 + (tt.tv_usec - last_tt.tv_usec);
-
-        //时间间隔/cpu计数次数, 得到cpu一次的周期时间
-        if (current_tsc > _tsc[_buf_idx] && sptime > 0)
+        //使用单调时钟计算两次之间的间隔(us), 避免墙钟跳变污染 _cpu_cycle
+        if (current_tsc > _last_cal_tsc && mono_us > _last_mono_us)
         {
-            _cpu_cycle  = (double)sptime / (current_tsc - _tsc[_buf_idx]);
-        }
-        else
-        {
-            _cpu_cycle  = 0;
+            uint64_t sptime = mono_us - _last_mono_us;
+            double sample = (double)sptime / (double)(current_tsc - _last_cal_tsc);
+            if (_cpu_cycle <= 0)
+            {
+                _cpu_cycle = sample;
+            }
+            else if (sample > _cpu_cycle * 0.5 && sample < _cpu_cycle * 2.0)
+            {
+                _cpu_cycle = _cpu_cycle * 0.8 + sample * 0.2;
+            }
         }
 
         last_tsc        = current_tsc;
+        _last_mono_us   = mono_us;
+        _last_cal_tsc   = current_tsc;
     }
 }
 
 void TC_TimeProvider::addTimeOffset(timeval& tt, const int &idx)
 {
-    int64_t current_tsc = (int64_t)GetCycleCount();
-    int64_t t = (int64_t)(current_tsc - (int64_t)_tsc[idx]);
+    addTimeOffset(tt, _tsc[idx], _cpu_cycle);
+}
 
-    //根据cpu的技术次数*周期时间得到时间间隔(us)
-    time_t offset =  (t * _cpu_cycle);
-    //偏差超过1s就认为是有问题的!
-    if (t < -1000 || offset > 1000000) 
+void TC_TimeProvider::addTimeOffset(timeval& tt, uint64_t base_tsc, double cpu_cycle)
+{
+    int64_t current_tsc = (int64_t)GetCycleCount();
+    int64_t t = (int64_t)(current_tsc - (int64_t)base_tsc);
+
+    //根据cpu的计数次数*周期时间得到时间间隔(us)
+    int64_t offset = (int64_t)(t * cpu_cycle);
+    //TSC 倒退超过阈值时回退到 gettimeofday
+    if (t < -1000)
     {
-        cerr<< "TC_TimeProvider add_time_offset error,correct it by use gettimeofday. offset:" << offset <<"|current_tsc:"<<current_tsc<<"|last_tsc:"<<_tsc[idx]<<"|t:" << t <<endl;
-        _use_tsc = false;
+        cerr<< "TC_TimeProvider add_time_offset error,correct it by use gettimeofday. offset:" << offset <<"|current_tsc:"<<current_tsc<<"|last_tsc:"<<base_tsc<<"|t:" << t <<endl;
+        _use_tsc.store(false, std::memory_order_relaxed);
         TC_Common::gettimeofday(tt);
         return;
     }
-//	cout << "addTimeOffset:" << offset << ", " << _cpu_cycle << ", t:" << t << endl;
+    //偏差超过1s(例如进程/VM挂起恢复)时本次回退到 gettimeofday, 等待后台线程下次刷新
+    if (offset > 1000000)
+    {
+        TC_Common::gettimeofday(tt);
+        return;
+    }
+//	cout << "addTimeOffset:" << offset << ", " << cpu_cycle << ", t:" << t << endl;
     if (offset < 0)
     {
         offset = 0;

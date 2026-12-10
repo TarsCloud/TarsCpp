@@ -605,6 +605,9 @@ void TC_Transceiver::udpClose()
 		_sendBuffer.clearBuffers();
 
 		_recvBuffer.clearBuffers();
+
+		_batchDepth = 0;
+		_batchFull = false;
 	}
 }
 
@@ -659,6 +662,9 @@ void TC_Transceiver::close()
 
 		_authState = eAuthInit;
 
+		_batchDepth = 0;
+		_batchFull = false;
+
 		if (!deconstructor)
 		{
 			//注意必须放在最后, 主要避免_onCloseCallback里面析构了链接, 从而导致又进入tcpClose
@@ -693,28 +699,55 @@ void TC_Transceiver::doRequest()
 	}
 }
 
-void TC_Transceiver::beginBatchSend()
+bool TC_Transceiver::beginBatchSend()
 {
 #if TARGET_PLATFORM_LINUX || TARGET_PLATFORM_IOS
+	if (_batchDepth > 0)
+	{
+		if (isValid() && eConnected == _connStatus)
+		{
+			++_batchDepth;
+			return true;
+		}
+		return false;
+	}
 	if (_ep.isTcp() && !isSSL() && _sendBuffer.empty() && eConnected == _connStatus)
 	{
-		_batching = true;
+		_batchDepth = 1;
 		_batchFull = false;
+		return true;
 	}
 #endif
+	return false;
 }
 
-TC_Transceiver::ReturnStatus TC_Transceiver::endBatchSend()
+TC_Transceiver::ReturnStatus TC_Transceiver::endBatchSend(bool triggerDrain)
 {
-	if (!_batching)
+	if (_batchDepth <= 0)
 	{
-		return eRetOk;
+		return isValid() ? eRetOk : eRetError;
 	}
-	_batching = false;
+	if (--_batchDepth > 0)
+	{
+		return isValid() ? eRetOk : eRetError;
+	}
+	const bool hadBatchFull = _batchFull;
 	_batchFull = false;
 	if (!_sendBuffer.empty() && isValid())
 	{
-		return flushPendingBuffers();
+		ReturnStatus st = flushPendingBuffers();
+		if (triggerDrain && st == eRetOk && hadBatchFull && isValid() && _sendBuffer.empty() && _onRequestCallback && !_inEndBatchDrain)
+		{
+			struct DrainGuard
+			{
+				bool& flag;
+				~DrainGuard() { flag = false; }
+			};
+			_inEndBatchDrain = true;
+			DrainGuard guard{_inEndBatchDrain};
+			_onRequestCallback(this);
+		}
+		return st;
 	}
 	return isValid() ? eRetOk : eRetError;
 }
@@ -727,7 +760,7 @@ TC_Transceiver::sendRequest(const shared_ptr<TC_NetWorkBuffer::Buffer>& buff, co
 		return eRetOk;
 	}
 
-	const bool canBatchAppend = _batching && !_batchFull && _ep.isTcp() && !isSSL();
+	const bool canBatchAppend = (_batchDepth > 0) && !_batchFull && _ep.isTcp() && !isSSL();
 	if ((!_sendBuffer.empty() && !canBatchAppend) || eConnected != _connStatus)
 	{
 		return eRetNotSend;
@@ -792,7 +825,7 @@ TC_Transceiver::sendRequest(const shared_ptr<TC_NetWorkBuffer::Buffer>& buff, co
 TC_Transceiver::ReturnStatus TC_Transceiver::sendRequest(TC_NetWorkBuffer::SendSegments& segments,
                                                        const TC_Socket::addr_type& addr)
 {
-	const bool canBatchAppend = _batching && !_batchFull && _ep.isTcp() && !isSSL();
+	const bool canBatchAppend = (_batchDepth > 0) && !_batchFull && _ep.isTcp() && !isSSL();
 	if ((!_sendBuffer.empty() && !canBatchAppend) || eConnected != _connStatus ||
 	    (_proxyInfo && !_proxyInfo->isSuccess()) ||
 	    (_ep.isTcp() && _ep.getAuthType() == TC_Endpoint::AUTH_TYPELOCAL && _authState != eAuthSucc))

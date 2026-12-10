@@ -399,9 +399,8 @@ void TC_EpollServer::Handle::handleOnceThread()
             }
             if (count >= 64) return;
             Connection* cPtr = netThread->getConnectionPtr(uid);
-            if (cPtr && cPtr->getTransceiver())
+            if (cPtr && cPtr->getTransceiver() && cPtr->getTransceiver()->beginBatchSend())
             {
-                cPtr->getTransceiver()->beginBatchSend();
                 uids[count++] = uid;
             }
         }
@@ -832,39 +831,49 @@ return NULL;
 
 void TC_EpollServer::Connection::onRequestCallback(TC_Transceiver *trans)
 {
-    TC_Transceiver::BatchSendGuard batchGuard(_trans.get(), _messages.size() > 1);
-    while(!_messages.empty())
+    while (!_messages.empty())
     {
-        auto it = _messages.begin();
+        TC_Transceiver::BatchSendGuard batchGuard(_trans.get(), _messages.size() > 1);
+        TC_Transceiver::ReturnStatus lastRet = TC_Transceiver::eRetOk;
+        while (!_messages.empty())
+        {
+            auto it = _messages.begin();
 
 //        LOG_CONSOLE_DEBUG << string((*it)->buffer()->buffer(), (*it)->buffer()->length()) << ", message:" << _messages.size() << endl;
 
-        auto& data = *it;
-        auto* segments = data->segments();
-        const size_t queuedLength = data->length();
-        TC_Transceiver::ReturnStatus iRet = segments
-            ? _trans->sendRequest(*segments, data->getRecvContext()->addr())
-            : _trans->sendRequest(data->buffer(), data->getRecvContext()->addr());
+            auto& data = *it;
+            auto* segments = data->segments();
+            const size_t queuedLength = data->length();
+            TC_Transceiver::ReturnStatus iRet = segments
+                ? _trans->sendRequest(*segments, data->getRecvContext()->addr())
+                : _trans->sendRequest(data->buffer(), data->getRecvContext()->addr());
 
-        if (iRet == TC_Transceiver::eRetError)
-        {
-            return;
+            if (iRet == TC_Transceiver::eRetError)
+            {
+                return;
+            }
+
+            if (iRet != TC_Transceiver::eRetNotSend)
+            {
+                _messageSize -= queuedLength;
+
+                _messages.erase(it);
+            }
+
+            lastRet = iRet;
+            //数据还不能发送 or 发送buffer已经满了, 退出本批发送
+            if (iRet == TC_Transceiver::eRetNotSend || iRet == TC_Transceiver::eRetFull)
+            {
+                break;
+            }
         }
 
-        if(iRet != TC_Transceiver::eRetNotSend)
-        {
-            _messageSize -= queuedLength;
-
-            _messages.erase(it);
-        }
-
-        //数据还不能发送 or 发送buffer已经满了 直接返回, 暂时不要再发送了!
-        if (iRet == TC_Transceiver::eRetNotSend || iRet == TC_Transceiver::eRetFull)
+        TC_Transceiver::ReturnStatus flushRet = batchGuard.finish(false);
+        if (flushRet != TC_Transceiver::eRetOk || lastRet == TC_Transceiver::eRetNotSend)
         {
             return;
         }
     }
-
 }
 
 TC_NetWorkBuffer::PACKET_TYPE TC_EpollServer::Connection::onParserCallback(TC_NetWorkBuffer& rbuf, TC_Transceiver *trans)

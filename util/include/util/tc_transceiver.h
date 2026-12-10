@@ -518,22 +518,33 @@ public:
     /**
      * Begin deferring plain-TCP send flushes into `_sendBuffer` so multiple pipelined
      * responses can be written in a single `sendmsg` (`iovec[64]`) syscall.
+     * Returns true if batching was activated or nested and requires a matching `endBatchSend()`.
      */
-    void beginBatchSend();
+    bool beginBatchSend();
 
     /**
      * End batching and flush any accumulated buffers in `_sendBuffer`.
+     * When `triggerDrain` is true and a prior mid-batch flush hit EAGAIN (`_batchFull`),
+     * draining `_sendBuffer` to empty will invoke `_onRequestCallback` so edge-triggered
+     * epoll (EPOLLET) cannot stall queued messages.
      */
-    ReturnStatus endBatchSend();
+    ReturnStatus endBatchSend(bool triggerDrain = true);
 
     struct BatchSendGuard
     {
         TC_Transceiver* trans;
         bool active;
-        BatchSendGuard(TC_Transceiver* t, bool enable) : trans(t), active(enable && t != nullptr)
+        BatchSendGuard(TC_Transceiver* t, bool enable) : trans(t), active(false)
         {
-            if (active)
-                trans->beginBatchSend();
+            if (enable && trans != nullptr)
+                active = trans->beginBatchSend();
+        }
+        ReturnStatus finish(bool triggerDrain = true)
+        {
+            if (!active)
+                return eRetOk;
+            active = false;
+            return trans->endBatchSend(triggerDrain);
         }
         ~BatchSendGuard()
         {
@@ -612,8 +623,9 @@ protected:
      */
     ConnectStatus            _connStatus;
 
-    bool                     _batching = false;
+    int                      _batchDepth = 0;
     bool                     _batchFull = false;
+    bool                     _inEndBatchDrain = false;
 
     /*
      * openssl
