@@ -5,7 +5,7 @@
 #endif
 #include <sstream>
 #include <climits>
-#if TARGET_PLATFORM_LINUX
+#if TARGET_PLATFORM_LINUX || TARGET_PLATFORM_IOS
 #include <sys/uio.h>
 #endif
 
@@ -772,7 +772,7 @@ TC_Transceiver::ReturnStatus TC_Transceiver::sendRequest(TC_NetWorkBuffer::SendS
 	    (_ep.isTcp() && _ep.getAuthType() == TC_Endpoint::AUTH_TYPELOCAL && _authState != eAuthSucc))
 		return eRetNotSend;
 
-#if TARGET_PLATFORM_LINUX
+#if TARGET_PLATFORM_LINUX || TARGET_PLATFORM_IOS
 	if (_ep.isTcp() && !isSSL())
 	{
 		try
@@ -826,7 +826,7 @@ TC_Transceiver::ReturnStatus TC_Transceiver::flushPendingBuffers()
 
 int TC_Transceiver::sendPendingBuffers()
 {
-#if TARGET_PLATFORM_LINUX
+#if TARGET_PLATFORM_LINUX || TARGET_PLATFORM_IOS
 	if (_ep.isTcp() && !isSSL() && _sendBuffer.listSize() > 1 && eConnected == _connStatus)
 	{
 		iovec ranges[3];
@@ -843,11 +843,16 @@ int TC_Transceiver::sendPendingBuffers()
 		}
 		msghdr message{};
 		message.msg_iov = ranges;
-		message.msg_iovlen = count;
+		message.msg_iovlen = static_cast<decltype(message.msg_iovlen)>(count);
+#ifdef MSG_NOSIGNAL
+		constexpr int flags = MSG_NOSIGNAL;
+#else
+		constexpr int flags = 0;
+#endif
 		int sent;
 		do
 		{
-			sent = static_cast<int>(::sendmsg(_fd, &message, MSG_NOSIGNAL));
+			sent = static_cast<int>(::sendmsg(_fd, &message, flags));
 		} while (sent < 0 && errno == EINTR);
 		if (sent < 0 && !TC_Socket::isPending())
 			tcpClose(false, CR_SEND, "TC_TCPTransceiver::sendmsg, " + _desc + ", fd:" + TC_Common::tostr(_fd));

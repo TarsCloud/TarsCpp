@@ -1,9 +1,11 @@
 #include "servant/AppProtocol.h"
 #include "gtest/gtest.h"
 #include <cstring>
-#if TARGET_PLATFORM_LINUX
+#if TARGET_PLATFORM_LINUX || TARGET_PLATFORM_IOS
 #include "util/tc_transceiver.h"
 #include <cerrno>
+#include <sys/socket.h>
+#include <unistd.h>
 #endif
 
 namespace
@@ -237,7 +239,7 @@ TEST(ResponseDecode, SegmentedEncodingRetainsWireBytesAndMovesPayload)
 	expectSegmentedEncoding(request);
 }
 
-#if TARGET_PLATFORM_LINUX
+#if TARGET_PLATFORM_LINUX || TARGET_PLATFORM_IOS
 class TestTcpTransceiver : public TC_TCPTransceiver
 {
 public:
@@ -261,7 +263,9 @@ public:
 TEST(ResponseDecode, SegmentedSendResumesAcrossPartialWriteAndKeepsOrder)
 {
 	int descriptors[2];
-	ASSERT_EQ(0, ::socketpair(AF_UNIX, SOCK_STREAM | SOCK_NONBLOCK, 0, descriptors));
+	ASSERT_EQ(0, ::socketpair(AF_UNIX, SOCK_STREAM, 0, descriptors));
+	TC_Socket::setblock(descriptors[0], false);
+	TC_Socket::setblock(descriptors[1], false);
 	const auto closePeer = [](int* fd) { ::close(*fd); };
 	std::unique_ptr<int, decltype(closePeer)> peer(&descriptors[1], closePeer);
 	TC_Epoller epoller;

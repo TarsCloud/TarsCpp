@@ -306,7 +306,7 @@ void Current::sendResponseImpl(int iRet, ResponsePacket& response, const map<str
 	shared_ptr<TC_EpollServer::SendContext> send = _data->createSendContext();
 
     bool useSegments = false;
-#if TARGET_PLATFORM_LINUX
+#if TARGET_PLATFORM_LINUX || TARGET_PLATFORM_IOS
     constexpr size_t minPayloadSize = 16 * 1024;
     if ((movePayload || _request.iVersion == TUPVERSION) &&
         response.sBuffer.size() >= minPayloadSize &&
