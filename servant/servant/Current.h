@@ -43,6 +43,14 @@ public:
      */
     Current(const shared_ptr<ServantHandle> &pServantHandle);
 
+#ifdef TARS_STD_SHARED_PTR
+    static std::shared_ptr<Current> acquire(const shared_ptr<ServantHandle> &pServantHandle);
+#else
+    static TC_AutoPtr<Current> acquire(const shared_ptr<ServantHandle> &pServantHandle);
+#endif
+
+    void destroySelf() override;
+
     /**
      * 析构
      */
@@ -394,6 +402,7 @@ protected:
     
     bool                	_traceCall;
     string              	_traceKey;
+    uint64_t                _ownerTid = 0;
 };
 //////////////////////////////////////////////////////////////
 }

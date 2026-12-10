@@ -226,8 +226,8 @@ public:
         inline BindAdapterPtr adapter()  { return _adapter.lock(); }
         inline int closeType() const       { return _closeType; }
         inline void setCloseType(int closeType) { _closeType = closeType; }
-        inline shared_ptr<SendContext> createSendContext()     { return std::make_shared<SendContext>(shared_from_this(), 's'); }
-        inline shared_ptr<SendContext> createCloseContext()    { return std::make_shared<SendContext>(shared_from_this(), 'c'); }
+        inline shared_ptr<SendContext> createSendContext()     { return makePooledShared<SendContext>(shared_from_this(), 's'); }
+        inline shared_ptr<SendContext> createCloseContext()    { return makePooledShared<SendContext>(shared_from_this(), 'c'); }
     protected:
         void parseIpPort() const;
     protected:
@@ -266,12 +266,19 @@ public:
         SendContext(const shared_ptr<RecvContext> & context, char cmd)
                 : _context(context), _cmd(cmd)
         {
-            _sbuffer = std::make_shared<TC_NetWorkBuffer::Buffer>();
         }
 
         inline const shared_ptr<RecvContext> & getRecvContext() { return _context; }
         inline void setBuffer(const shared_ptr<TC_NetWorkBuffer::Buffer>& buff) { _segments.reset(); _sbuffer = buff; }
-        inline const shared_ptr<TC_NetWorkBuffer::Buffer> & buffer() { return _sbuffer; }
+        inline const shared_ptr<TC_NetWorkBuffer::Buffer> & buffer()
+        {
+            if (!_sbuffer)
+            {
+                _sbuffer = TC_NetWorkBuffer::Buffer::makePooled();
+            }
+            return _sbuffer;
+        }
+        inline const shared_ptr<TC_NetWorkBuffer::Buffer> & bufferRaw() const { return _sbuffer; }
         void setSegments(TC_NetWorkBuffer::SendSegments segments)
         {
             _segments.reset(new TC_NetWorkBuffer::SendSegments(std::move(segments)));
@@ -280,7 +287,7 @@ public:
         size_t length() const
         {
             if (!_segments)
-                return _sbuffer->length();
+                return _sbuffer ? _sbuffer->length() : 0;
             size_t size = 0;
             for (const auto& segment : *_segments)
                 if (segment)
@@ -349,6 +356,8 @@ public:
              */
             inline bool pop_front(shared_ptr<RecvContext> &data) { return _rbuffer.pop_front(data, 0, false); }
 
+            inline size_t pop_batch(deque<shared_ptr<RecvContext>> &out, size_t maxCount) { return _rbuffer.pop_front_batch(out, maxCount); }
+
 			inline size_t size(){ return _rbuffer.size(); }
 
         protected:
@@ -391,6 +400,8 @@ public:
          * @return
          */
         bool pop(uint32_t handleIndex, shared_ptr<RecvContext> &data);
+
+        size_t popBatch(uint32_t handleIndex, deque<shared_ptr<RecvContext>> &out, size_t maxCount);
 
         /**
          * 是否开启队列模式

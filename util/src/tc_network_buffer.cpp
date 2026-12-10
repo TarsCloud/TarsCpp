@@ -33,12 +33,23 @@ void TC_NetWorkBuffer::Buffer::alloc(size_t len)
 	//没有分配过, 使用当前空间大小
 	if(!_buffer)
 	{
+		if (len <= INLINE_CAPACITY)
+		{
+			_buffer = _inlineBuf;
+			_capacity = len;
+			return;
+		}
 		_capacity = len;
 	}
 
 	//当前容量小了, 分配到新的容量
 	if(_capacity < len)
 	{
+		if (_buffer == _inlineBuf && len <= INLINE_CAPACITY)
+		{
+			_capacity = len;
+			return;
+		}
 		_capacity = len;
 		if(_buffer)
 		{
@@ -78,6 +89,12 @@ void TC_NetWorkBuffer::Buffer::expansion(size_t len)
 {
 	if (_capacity < len)
 	{
+		if (_buffer == _inlineBuf && len <= INLINE_CAPACITY)
+		{
+			compact();
+			_capacity = len;
+			return;
+		}
 		//重新分配空间, 并copy数据
 		char *p = new char[len];
 
@@ -121,6 +138,17 @@ void TC_NetWorkBuffer::Buffer::addBuffer(const char *buff, size_t len)
 
 	if (required > _capacity)
 	{
+		if (_buffer == _inlineBuf && required <= INLINE_CAPACITY)
+		{
+			if (_readIdx != 0)
+			{
+				compact();
+			}
+			memcpy((void *)(_buffer + _writeIdx), buff, len);
+			_writeIdx = required;
+			_capacity = required;
+			return;
+		}
 		char* next = new char[required];
 		if (unread)
 			memcpy(next, buffer(), unread);

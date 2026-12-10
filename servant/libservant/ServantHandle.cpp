@@ -217,12 +217,14 @@ void ServantHandle::heartbeat()
 
 CurrentPtr ServantHandle::createCurrent(const shared_ptr<TC_EpollServer::RecvContext> &data)
 {
-    CurrentPtr current (new Current(shared_from_this()));
+    CurrentPtr current = Current::acquire(shared_from_this());
 
+    uint64_t nowUs = 0;
     try
     {
         current->initialize(data);
-        current->_reqTime.setDispatchTimeStamp(TNOWUS);
+        nowUs = TNOWUS;
+        current->_reqTime.setDispatchTimeStamp(nowUs);
     }
     catch (TarsDecodeException &ex)
     {
@@ -232,28 +234,31 @@ CurrentPtr ServantHandle::createCurrent(const shared_ptr<TC_EpollServer::RecvCon
     }
 
     //只有TARS协议才处理
-    if (current->getBindAdapter()->isTarsProtocol())
+    auto *adapter = current->getBindAdapter();
+    if (adapter->isTarsProtocol())
     {
-        int64_t now = TNOWMS;
-
         //数据在队列中的时间超过了客户端等待的时间(TARS协议)
-        if (current->_request.iTimeout > 0 && (now - data->recvTimeStamp()) > current->_request.iTimeout)
+        if (current->_request.iTimeout > 0)
         {
-            //上报超时数目
-            if (data->adapter()->_pReportTimeoutNum)
-                data->adapter()->_pReportTimeoutNum->report(1);
+            int64_t now = static_cast<int64_t>(nowUs / 1000);
+            if ((now - data->recvTimeStamp()) > current->_request.iTimeout)
+            {
+                //上报超时数目
+                if (adapter->_pReportTimeoutNum)
+                    adapter->_pReportTimeoutNum->report(1);
 
-            TLOGERROR("[TARS][ServantHandle::handle queue timeout:"
-                              << current->_request.sServantName << ", func:"
-                              << current->_request.sFuncName << ", recv time:"
-                              << data->recvTimeStamp() << ", queue timeout:"
-                              << data->adapter()->getQueueTimeout() << ", timeout:"
-                              << current->_request.iTimeout << ", now:"
-                              << now << ", ip:" << data->ip() << ", port:" << data->port() << "]" << endl);
+                TLOGERROR("[TARS][ServantHandle::handle queue timeout:"
+                                  << current->_request.sServantName << ", func:"
+                                  << current->_request.sFuncName << ", recv time:"
+                                  << data->recvTimeStamp() << ", queue timeout:"
+                                  << adapter->getQueueTimeout() << ", timeout:"
+                                  << current->_request.iTimeout << ", now:"
+                                  << now << ", ip:" << data->ip() << ", port:" << data->port() << "]" << endl);
 
-            current->sendResponse(TARSSERVERQUEUETIMEOUT);
+                current->sendResponse(TARSSERVERQUEUETIMEOUT);
 
-            return NULL;
+                return NULL;
+            }
         }
     }
 
@@ -262,7 +267,7 @@ CurrentPtr ServantHandle::createCurrent(const shared_ptr<TC_EpollServer::RecvCon
 
 CurrentPtr ServantHandle::createCloseCurrent(const shared_ptr<TC_EpollServer::RecvContext> &data)
 {
-    CurrentPtr current ( new Current(shared_from_this()));
+    CurrentPtr current = Current::acquire(shared_from_this());
 
     current->initializeClose(data);
 //    current->setReportStat(false);
@@ -544,35 +549,84 @@ void ServantHandle::handleTarsProtocol(const CurrentPtr &current)
                      << current->getRequestId() << "|"
                      << TC_Common::tostr(current->getRequestStatus()) << "]" << endl);
 
+    const Int32 msgType = current->getMessageType();
+    const bool hasStatus = !current->getRequestStatus().empty();
+
     //检查set调用合法性
-    if (!checkValidSetInvoke(current))
+    if (IS_MSG_TYPE(msgType, tars::TARSMESSAGETYPESETNAME))
     {
-        return;
+        if (!checkValidSetInvoke(current))
+        {
+            return;
+        }
     }
 
     //处理染色消息
-    string dyeingKey;
-    TarsDyeingSwitch dyeSwitch;
-    if (processDye(current, dyeingKey))
+    std::unique_ptr<TarsDyeingSwitch> dyeSwitch;
+    if (IS_MSG_TYPE(msgType, tars::TARSMESSAGETYPEDYED) ||
+        (hasStatus && _application->getServantHelper()->isDyeing()))
     {
-        dyeSwitch.enableDyeing(dyeingKey);
+        string dyeingKey;
+        if (processDye(current, dyeingKey))
+        {
+            dyeSwitch.reset(new TarsDyeingSwitch());
+            dyeSwitch->enableDyeing(dyeingKey);
+        }
     }
 
-    processTrace(current);
+    thread_local bool tl_hasTrace = false;
+    if (IS_MSG_TYPE(msgType, tars::TARSMESSAGETYPETRACE) || tl_hasTrace)
+    {
+        tl_hasTrace = processTrace(current);
+    }
 
     //处理cookie
-    map<string, string> cookie;
-    CookieOp cookieOp;
-    if (processCookie(current, cookie))
+    std::unique_ptr<CookieOp> cookieOp;
+    if (hasStatus)
     {
-        cookieOp.setCookie(cookie);
-        current->setCookie(cookie);
+        map<string, string> cookie;
+        if (processCookie(current, cookie))
+        {
+            cookieOp.reset(new CookieOp());
+            cookieOp->setCookie(cookie);
+            current->setCookie(cookie);
+        }
     }
     int ret = TARSSERVERUNKNOWNERR;
 
     string sResultDesc;
 
-    ResponsePacket response;
+    struct PooledResponseGuard
+    {
+        std::vector<ResponsePacket>& pool;
+        ResponsePacket packet;
+
+        explicit PooledResponseGuard(std::vector<ResponsePacket>& p) : pool(p)
+        {
+            if (!pool.empty())
+            {
+                packet = std::move(pool.back());
+                pool.pop_back();
+            }
+        }
+
+        ~PooledResponseGuard()
+        {
+            packet.resetDefautlt();
+            if (packet.sBuffer.capacity() > 4096)
+            {
+                vector<char>().swap(packet.sBuffer);
+            }
+            if (pool.size() < 64)
+            {
+                pool.push_back(std::move(packet));
+            }
+        }
+    };
+
+    thread_local std::vector<ResponsePacket> tl_responsePool;
+    PooledResponseGuard responseGuard(tl_responsePool);
+    ResponsePacket& response = responseGuard.packet;
 
     try
     {
@@ -663,15 +717,21 @@ void ServantHandle::handleNoTarsProtocol(const TarsCurrentPtr &current)
 
 void ServantHandle::reportReqTime(const shared_ptr<TC_EpollServer::RecvContext> &data, const CurrentPtr &current)
 {
+    auto *adapter = current->getBindAdapter();
+    if (!adapter->_pReportQueueWaitTime && !adapter->_pReportServantHandleTime)
+    {
+        return;
+    }
+
     current->_reqTime.setFinishTimeStamp(TNOWUS);
 
     // 上报队列等待时间
-    if (data->adapter()->_pReportQueueWaitTime)
-        data->adapter()->_pReportQueueWaitTime->report(current->_reqTime.queueWaitTime());
+    if (adapter->_pReportQueueWaitTime)
+        adapter->_pReportQueueWaitTime->report(current->_reqTime.queueWaitTime());
 
     // 上报业务线程处理时间
-    if (data->adapter()->_pReportServantHandleTime)
-        data->adapter()->_pReportServantHandleTime->report(current->_reqTime.servantHandleTime());
+    if (adapter->_pReportServantHandleTime)
+        adapter->_pReportServantHandleTime->report(current->_reqTime.servantHandleTime());
 }
 
 }

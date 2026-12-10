@@ -3,8 +3,10 @@
 //
 
 #include "util/tc_network_buffer.h"
+#include "util/tc_thread_queue.h"
 #include "util/tc_logger.h"
 #include "gtest/gtest.h"
+#include <thread>
 
 using namespace tars;
 
@@ -706,4 +708,89 @@ TEST_F(UtilNetworkBufferTest, copyAndAssignBinaryQueues)
     EXPECT_EQ("abc", assigned.getBuffersString());
     copy.clearBuffers();
     EXPECT_EQ("abc", assigned.getBuffersString());
+}
+
+TEST_F(UtilNetworkBufferTest, inlineStorageAndPooledBufferLifecycle)
+{
+    TC_NetWorkBuffer::Buffer buf;
+    const string small(64, 'a');
+    buf.addBuffer(small);
+    EXPECT_EQ(64u, buf.capacity());
+    EXPECT_EQ(64u, buf.length());
+    EXPECT_EQ(0u, buf.left());
+
+    buf.addReadIdx(16);
+    buf.expansion(128);
+    EXPECT_EQ(128u, buf.capacity());
+    EXPECT_EQ(0u, buf.readIdx());
+    EXPECT_EQ(48u, buf.length());
+
+    const string extra(100, 'b');
+    buf.addBuffer(extra);
+    EXPECT_EQ(148u, buf.capacity());
+    EXPECT_EQ(string(48, 'a') + extra, string(buf.buffer(), buf.length()));
+
+    const string large(400, 'c');
+    buf.addBuffer(large);
+    EXPECT_EQ(548u, buf.capacity());
+    EXPECT_EQ(string(48, 'a') + extra + large, string(buf.buffer(), buf.length()));
+
+    // Same-thread reuse and cross-thread release of pooled buffers
+    for (int i = 0; i < 32; ++i)
+    {
+        auto pooled = TC_NetWorkBuffer::Buffer::makePooled();
+        pooled->addBuffer("pooled-payload", 14);
+        EXPECT_EQ("pooled-payload", string(pooled->buffer(), pooled->length()));
+    }
+
+    auto crossThreadBuf = TC_NetWorkBuffer::Buffer::makePooled();
+    crossThreadBuf->addBuffer("cross-thread", 12);
+    std::thread consumer([crossThreadBuf]() mutable {
+        EXPECT_EQ("cross-thread", string(crossThreadBuf->buffer(), crossThreadBuf->length()));
+        crossThreadBuf.reset();
+    });
+    crossThreadBuf.reset();
+    consumer.join();
+}
+
+TEST_F(UtilNetworkBufferTest, threadQueuePopFrontBatch)
+{
+    TC_ThreadQueue<int> queue;
+    std::deque<int> out;
+    EXPECT_EQ(0u, queue.pop_front_batch(out, 10));
+    EXPECT_TRUE(out.empty());
+
+    for (int i = 0; i < 5; ++i)
+    {
+        queue.push_back(i);
+    }
+    EXPECT_EQ(0u, queue.pop_front_batch(out, 0));
+    EXPECT_EQ(5u, queue.size());
+
+    // Partial batch preserves FIFO order
+    EXPECT_EQ(3u, queue.pop_front_batch(out, 3));
+    ASSERT_EQ(3u, out.size());
+    EXPECT_EQ(0, out[0]);
+    EXPECT_EQ(1, out[1]);
+    EXPECT_EQ(2, out[2]);
+    EXPECT_EQ(2u, queue.size());
+
+    // Non-empty out appends remaining elements
+    EXPECT_EQ(2u, queue.pop_front_batch(out, 10));
+    ASSERT_EQ(5u, out.size());
+    EXPECT_EQ(3, out[3]);
+    EXPECT_EQ(4, out[4]);
+    EXPECT_TRUE(queue.empty());
+
+    // Empty out with size <= maxCount takes swap fast path
+    out.clear();
+    for (int i = 10; i < 14; ++i)
+    {
+        queue.push_back(i);
+    }
+    EXPECT_EQ(4u, queue.pop_front_batch(out, 8));
+    ASSERT_EQ(4u, out.size());
+    EXPECT_EQ(10, out[0]);
+    EXPECT_EQ(13, out[3]);
+    EXPECT_TRUE(queue.empty());
 }

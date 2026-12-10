@@ -5,7 +5,7 @@
 #endif
 #include <sstream>
 #include <climits>
-#if TARGET_PLATFORM_LINUX
+#if TARGET_PLATFORM_LINUX || TARGET_PLATFORM_IOS
 #include <sys/uio.h>
 #endif
 
@@ -605,6 +605,9 @@ void TC_Transceiver::udpClose()
 		_sendBuffer.clearBuffers();
 
 		_recvBuffer.clearBuffers();
+
+		_batchDepth = 0;
+		_batchFull = false;
 	}
 }
 
@@ -659,6 +662,9 @@ void TC_Transceiver::close()
 
 		_authState = eAuthInit;
 
+		_batchDepth = 0;
+		_batchFull = false;
+
 		if (!deconstructor)
 		{
 			//注意必须放在最后, 主要避免_onCloseCallback里面析构了链接, 从而导致又进入tcpClose
@@ -693,26 +699,69 @@ void TC_Transceiver::doRequest()
 	}
 }
 
+bool TC_Transceiver::beginBatchSend()
+{
+#if TARGET_PLATFORM_LINUX || TARGET_PLATFORM_IOS
+	if (_batchDepth > 0)
+	{
+		if (isValid() && eConnected == _connStatus)
+		{
+			++_batchDepth;
+			return true;
+		}
+		return false;
+	}
+	if (_ep.isTcp() && !isSSL() && _sendBuffer.empty() && eConnected == _connStatus)
+	{
+		_batchDepth = 1;
+		_batchFull = false;
+		return true;
+	}
+#endif
+	return false;
+}
+
+TC_Transceiver::ReturnStatus TC_Transceiver::endBatchSend(bool triggerDrain)
+{
+	if (_batchDepth <= 0)
+	{
+		return isValid() ? eRetOk : eRetError;
+	}
+	if (--_batchDepth > 0)
+	{
+		return isValid() ? eRetOk : eRetError;
+	}
+	const bool hadBatchFull = _batchFull;
+	_batchFull = false;
+	if (!_sendBuffer.empty() && isValid())
+	{
+		ReturnStatus st = flushPendingBuffers();
+		if (triggerDrain && st == eRetOk && hadBatchFull && isValid() && _sendBuffer.empty() && _onRequestCallback && !_inEndBatchDrain)
+		{
+			struct DrainGuard
+			{
+				bool& flag;
+				~DrainGuard() { flag = false; }
+			};
+			_inEndBatchDrain = true;
+			DrainGuard guard{_inEndBatchDrain};
+			_onRequestCallback(this);
+		}
+		return st;
+	}
+	return isValid() ? eRetOk : eRetError;
+}
+
 TC_Transceiver::ReturnStatus
 TC_Transceiver::sendRequest(const shared_ptr<TC_NetWorkBuffer::Buffer>& buff, const TC_Socket::addr_type& addr)
 {
-//	LOG_CONSOLE_DEBUG << buff->length() << endl;
-
-	//空数据 直接返回成功
 	if (buff->empty())
 	{
 		return eRetOk;
 	}
 
-	// assert(_sendBuffer.empty());
-	//buf不为空, 表示之前的数据还没发送完, 直接返回失败, 等buffer可写了,epoll会通知写事件
-	if (!_sendBuffer.empty())
-	{
-		//不应该运行到这里
-		return eRetNotSend;
-	}
-
-	if (eConnected != _connStatus)
+	const bool canBatchAppend = (_batchDepth > 0) && !_batchFull && _ep.isTcp() && !isSSL();
+	if ((!_sendBuffer.empty() && !canBatchAppend) || eConnected != _connStatus)
 	{
 		return eRetNotSend;
 	}
@@ -722,27 +771,27 @@ TC_Transceiver::sendRequest(const shared_ptr<TC_NetWorkBuffer::Buffer>& buff, co
 		return eRetNotSend;
 	}
 
-		if (_ep.isTcp() && _ep.getAuthType() == TC_Endpoint::AUTH_TYPELOCAL && _authState != eAuthSucc)
-		{
+	if (_ep.isTcp() && _ep.getAuthType() == TC_Endpoint::AUTH_TYPELOCAL && _authState != eAuthSucc)
+	{
 #if TARS_SSL
-			if (isSSL() && !_openssl)
-			{
-				return eRetNotSend;
-			}
+		if (isSSL() && !_openssl)
+		{
+			return eRetNotSend;
+		}
 #endif
-		return eRetNotSend; // 需要鉴权但还没通过，不能发送非认证消息
+		return eRetNotSend;
 	}
 
 #if TARS_SSL
-		// 握手数据已加密,直接发送，会话数据需加密
-		if (isSSL())
+	if (isSSL())
+	{
+		if (!_openssl->isHandshaked())
 		{
-			if(!_openssl->isHandshaked()) {
-				return eRetNotSend;
-			}
+			return eRetNotSend;
+		}
 
-		int ret = _openssl->write(buff->buffer(), (uint32_t) buff->length(), _sendBuffer);
-		if(ret != 0)
+		int ret = _openssl->write(buff->buffer(), (uint32_t)buff->length(), _sendBuffer);
+		if (ret != 0)
 		{
 			close();
 			return eRetError;
@@ -758,21 +807,31 @@ TC_Transceiver::sendRequest(const shared_ptr<TC_NetWorkBuffer::Buffer>& buff, co
 	_sendBuffer.addBuffer(buff);
 #endif
 
-//	LOG_CONSOLE_DEBUG << _sendBuffer.getBufferLength() << endl;
-
 	_lastAddr = addr;
+	if (canBatchAppend)
+	{
+		if (_sendBuffer.listSize() >= 48 || _sendBuffer.getBufferLength() >= 256 * 1024)
+		{
+			auto st = flushPendingBuffers();
+			if (st == eRetFull)
+				_batchFull = true;
+			return st;
+		}
+		return eRetOk;
+	}
 	return flushPendingBuffers();
 }
 
 TC_Transceiver::ReturnStatus TC_Transceiver::sendRequest(TC_NetWorkBuffer::SendSegments& segments,
                                                        const TC_Socket::addr_type& addr)
 {
-	if (!_sendBuffer.empty() || eConnected != _connStatus ||
+	const bool canBatchAppend = (_batchDepth > 0) && !_batchFull && _ep.isTcp() && !isSSL();
+	if ((!_sendBuffer.empty() && !canBatchAppend) || eConnected != _connStatus ||
 	    (_proxyInfo && !_proxyInfo->isSuccess()) ||
 	    (_ep.isTcp() && _ep.getAuthType() == TC_Endpoint::AUTH_TYPELOCAL && _authState != eAuthSucc))
 		return eRetNotSend;
 
-#if TARGET_PLATFORM_LINUX
+#if TARGET_PLATFORM_LINUX || TARGET_PLATFORM_IOS
 	if (_ep.isTcp() && !isSSL())
 	{
 		try
@@ -788,6 +847,17 @@ TC_Transceiver::ReturnStatus TC_Transceiver::sendRequest(TC_NetWorkBuffer::SendS
 		}
 		segments = {};
 		_lastAddr = addr;
+		if (canBatchAppend)
+		{
+			if (_sendBuffer.listSize() >= 48 || _sendBuffer.getBufferLength() >= 256 * 1024)
+			{
+				auto st = flushPendingBuffers();
+				if (st == eRetFull)
+					_batchFull = true;
+				return st;
+			}
+			return eRetOk;
+		}
 		return flushPendingBuffers();
 	}
 #endif
@@ -826,14 +896,15 @@ TC_Transceiver::ReturnStatus TC_Transceiver::flushPendingBuffers()
 
 int TC_Transceiver::sendPendingBuffers()
 {
-#if TARGET_PLATFORM_LINUX
+#if TARGET_PLATFORM_LINUX || TARGET_PLATFORM_IOS
 	if (_ep.isTcp() && !isSSL() && _sendBuffer.listSize() > 1 && eConnected == _connStatus)
 	{
-		iovec ranges[3];
+		constexpr size_t kMaxIov = 64;
+		iovec ranges[kMaxIov];
 		size_t count = 0;
 		size_t remaining = INT_MAX;
 		for (auto it = _sendBuffer.begin(), end = _sendBuffer.end();
-		     it != end && count < 3 && remaining; ++count)
+		     it != end && count < kMaxIov && remaining; ++count)
 		{
 			const size_t length = std::min(remaining, it.contiguousSize());
 			ranges[count].iov_base = it.operator->();
@@ -843,11 +914,16 @@ int TC_Transceiver::sendPendingBuffers()
 		}
 		msghdr message{};
 		message.msg_iov = ranges;
-		message.msg_iovlen = count;
+		message.msg_iovlen = static_cast<decltype(message.msg_iovlen)>(count);
+#ifdef MSG_NOSIGNAL
+		const int sendFlags = MSG_NOSIGNAL;
+#else
+		const int sendFlags = 0;
+#endif
 		int sent;
 		do
 		{
-			sent = static_cast<int>(::sendmsg(_fd, &message, MSG_NOSIGNAL));
+			sent = static_cast<int>(::sendmsg(_fd, &message, sendFlags));
 		} while (sent < 0 && errno == EINTR);
 		if (sent < 0 && !TC_Socket::isPending())
 			tcpClose(false, CR_SEND, "TC_TCPTransceiver::sendmsg, " + _desc + ", fd:" + TC_Common::tostr(_fd));

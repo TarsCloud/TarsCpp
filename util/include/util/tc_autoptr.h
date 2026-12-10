@@ -74,7 +74,12 @@ public:
     void decRef()
     {
         if (releaseLastReference())
-            delete this;
+            destroySelf();
+    }
+
+    virtual void destroySelf()
+    {
+        delete this;
     }
 
     /**
@@ -102,6 +107,12 @@ protected:
             return false;
         _bNoDelete = true;
         return true;
+    }
+
+    void resetRefCount()
+    {
+        _atomic.store(0, std::memory_order_relaxed);
+        _bNoDelete = false;
     }
 
 
