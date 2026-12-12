@@ -18,6 +18,7 @@
 
 #include <openssl/ssl.h>
 #include <openssl/err.h>
+#include <openssl/x509v3.h>
 
 #include "util/tc_openssl.h"
 
@@ -333,6 +334,15 @@ shared_ptr<TC_OpenSSL> TC_OpenSSL::newSSL(const std::shared_ptr<TC_OpenSSL::CTX>
 	BIO_set_mem_eof_return(SSL_get_wbio(ssl), -1);
 
 	return std::make_shared<TC_OpenSSL>(ssl);
+}
+
+bool TC_OpenSSL::verifyServer(const string &host)
+{
+	SSL_set_verify(_ssl, SSL_VERIFY_PEER, nullptr);
+	auto param = SSL_get0_param(_ssl);
+	if (X509_VERIFY_PARAM_set1_ip_asc(param, host.c_str()) == 1) return true;
+	return SSL_set_tlsext_host_name(_ssl, host.c_str()) == 1 &&
+	       X509_VERIFY_PARAM_set1_host(param, host.c_str(), host.size()) == 1;
 }
 
 TC_OpenSSL::CTX::~CTX()

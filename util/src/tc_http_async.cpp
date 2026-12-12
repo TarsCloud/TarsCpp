@@ -50,6 +50,7 @@ namespace tars
 	{
 #if TARS_SSL
 		if(trans->isSSL()) {
+			if (_ws) return webSocketSSL(trans->getEndpoint().getHost());
 			if (!_pHttpAsync->getCtx()) {
 				_ctx = TC_OpenSSL::newCtx("", "", "", false, "");
 			}else
@@ -66,6 +67,11 @@ namespace tars
 
 	void TC_HttpAsync::AsyncRequest::onCloseCallback(TC_Transceiver* trans, TC_Transceiver::CloseReason reason, const string &err)
 	{
+		if (_ws)
+		{
+			finishWebSocket(err.empty() ? "WebSocket connection lost" : err);
+			return;
+		}
 		if(reason == TC_Transceiver::CloseReason::CR_PEER_CLOSE)
 		{
 			//服务器端主动关闭的, 对于http而言, 如果没有content-length的情况下, 则认为是成功
@@ -96,9 +102,15 @@ namespace tars
 	{
 //	LOG_CONSOLE_DEBUG << _buff->length() << endl;
 
+		if (_ws && !_buff)
+		{
+			flushWebSocket();
+			return;
+		}
 		if(!_buff->empty())
 		{
 			auto iRet = trans->sendRequest(_buff);
+			if (_ws && iRet != TC_Transceiver::eRetNotSend) _buff.reset();
 
 			if (iRet == TC_Transceiver::eRetError)
 			{
@@ -113,6 +125,8 @@ namespace tars
 		{
 			return TC_NetWorkBuffer::PACKET_LESS;
 		}
+
+		if (_ws) return parseWebSocket(buff);
 
 		_stHttpResp.setRequestType(_requestType);
 
@@ -173,6 +187,11 @@ namespace tars
 
 	void TC_HttpAsync::AsyncRequest::doException(RequestCallback::FAILED_CODE ret, const string &e)
 	{
+		if (_ws)
+		{
+			finishWebSocket(e);
+			return;
+		}
 		try { if (_callbackPtr) _callbackPtr->onFailed(ret, e); } catch (...) { }
 	}
 
@@ -205,8 +224,12 @@ namespace tars
 	{
 		time_t now = TNOW;
 
-		while (!_data->empty())
+		while (true)
 		{
+			{
+				std::lock_guard<std::mutex> lock(_mutex);
+				if (_data->empty() && _webSockets.empty()) break;
+			}
 			if (millsecond < 0)
 			{
 				TC_ThreadLock::Lock lock(*this);
@@ -422,7 +445,7 @@ namespace tars
 
 		TC_TimeoutQueue<AsyncRequestPtr>::data_functor df(&TC_HttpAsync::timeout);
 
-		_epoller.postRepeated(100, false, [&](){ _data->timeout(df); });
+		_epoller.postRepeated(100, false, [&](){ _data->timeout(df); checkWebSockets(false); });
 
 		_epoller.idle([&]{
 			deque<uint64_t> events;
@@ -457,9 +480,11 @@ namespace tars
 				_data->erase(it);
 			}
 			_erases.clear();
+			processWebSockets();
 		});
 
 		_epoller.loop();
+		checkWebSockets(true);
 	}
 
 }
