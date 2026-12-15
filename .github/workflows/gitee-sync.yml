@@ -14,11 +14,7 @@ jobs:
       - name: Checkout source code
         uses: actions/checkout@v6
       - name: Mirror Github to Gitee
-        uses: Yikun/hub-mirror-action@v1.2
-        # Install the mirror script's packages outside the container's system Python.
-        env:
-          PIP_TARGET: /tmp/mirror-deps
-          PYTHONPATH: /tmp/mirror-deps
+        uses: Yikun/hub-mirror-action@ec47170fa9d126a4bee5a1ab9359845bb1395248 # v1.5
         with:
           src: github/TarsCloud
           dst: gitee/TarsCloud
