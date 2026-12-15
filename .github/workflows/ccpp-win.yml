@@ -16,7 +16,7 @@ jobs:
     runs-on: windows-2022
     
     steps:
-    - uses: actions/checkout@v4
+    - uses: actions/checkout@v6
     - uses: shogo82148/actions-setup-perl@v1
       with:
         perl-version: '5.32'
@@ -27,4 +27,9 @@ jobs:
     - name: configure
       run: mkdir build;cd build; cmake --version; cmake .. -A x64 -DTARS_MYSQL=ON -DTARS_PROTOBUF=ON  -DTARS_SSL=ON
     - name: make
-      run: cd build; cmake --build . --config release
+      run: |
+        cmake --build build --config Release 2>&1 | Tee-Object build.log
+        if ($LASTEXITCODE -ne 0) {
+          Select-String -Path build.log -Pattern 'error |CMake Error|status_string:' | Select-Object -First 10 | ForEach-Object { Write-Host "::error::$($_.Line)" }
+          exit 1
+        }

@@ -13,16 +13,21 @@ env:
 jobs:
   build:
 
-    runs-on: ubuntu-latest
+    runs-on: ubuntu-22.04
     
     steps:
-    - uses: actions/checkout@v4
+    - uses: actions/checkout@v6
     - name: install
-      run: sudo apt-get install -y bison flex cmake psmisc libncurses5-dev zlib1g-dev; cmake --version
+      run: sudo apt-get install -y bison flex cmake psmisc libncurses-dev zlib1g-dev; cmake --version
     - name: git
       run: git submodule update --init --recursive
     - name: configure
       run: mkdir build;cd build;cmake .. -DTARS_MYSQL=ON -DTARS_SSL=ON -DTARS_HTTP2=ON -DTARS_PROTOBUF=ON
     - name: make
-      run: cd build; make -j4
+      shell: bash
+      run: |
+        if ! cmake --build build --parallel 4 2>&1 | tee build.log; then
+          grep -Ei 'fatal error|error:|CMake Error|failed to download|status_code:|status_string:|undefined reference|not found|Error [1-9]' build.log | head -15 | sed 's/^/::error::/' || true
+          exit 1
+        fi
 
