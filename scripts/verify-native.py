@@ -7,6 +7,7 @@ import secrets
 import subprocess as sp
 import sys
 import time
+from zipfile import is_zipfile
 import xml.etree.ElementTree as ET
 
 platforms = ("windows", "linux", "macos")
@@ -25,7 +26,13 @@ def command(*cmd):
 
 
 def api(endpoint):
-    return json.loads(command("gh", "api", f"repos/{repo}/actions/{endpoint}"))
+    for attempt in range(3):
+        try:
+            return json.loads(command("gh", "api", f"repos/{repo}/actions/{endpoint}"))
+        except (sp.CalledProcessError, json.JSONDecodeError):
+            if attempt == 2:
+                raise
+            time.sleep(5 * (attempt + 1))
 
 
 def launch():
@@ -93,13 +100,19 @@ def collect(run_id):
                               "-n", f"mysql-{name}-{job['run_attempt']}"])
                 if status == "success":
                     tests = ["static"] if name != "windows" else ["static", "shared", "static-query", "shared-query"]
-                    if rc or not (dest / "sdk.zip").is_file():
+                    # upload-artifact preserves the results/ directory alongside native.log.
+                    files = dest / "results" if (dest / "results").is_dir() else dest
+                    if rc or not is_zipfile(files / "sdk.zip"):
                         status = "SDK download failed"
                     else:
                         for test in tests:
-                            xml = dest / f"{test}.xml"
-                            if not xml.exists() or not ET.parse(xml).findall(".//testcase[@status='run']"):
-                                status = f"missing test: {test}"
+                            xml = files / f"{test}.xml"
+                            expected = "query" if test.endswith("-query") else "clientVersion"
+                            cases = ET.parse(xml).findall(".//testcase") if xml.exists() else []
+                            if not any(case.get("name") == expected and case.get("status") == "run"
+                                       and case.get("result") == "completed" and case.find("failure") is None
+                                       for case in cases):
+                                status = f"missing or failed test: {test}"
         summary["checks"][name] = status
         print(f"{name}: {status} ({dest})", flush=True)
     (folder / "summary.json").write_text(json.dumps(summary, indent=2) + "\n")

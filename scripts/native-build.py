@@ -7,6 +7,8 @@ import subprocess as sp
 import sys
 import time
 
+if os.environ.get("GITHUB_ACTIONS") != "true":
+    sys.exit("Run this build on an isolated GitHub runner using scripts/test-all.sh.")
 win = sys.platform == "win32"
 root = Path.cwd()
 out = root / "results"
@@ -61,7 +63,13 @@ run("cmake", "-S", ".", "-B", work, *gen, f"-DINSTALL_PREFIX={sdk.as_posix()}",
     "-DTARS_MYSQL=ON", "-DTARS_SSL=ON", "-DONLY_LIB=ON", "-DCMAKE_BUILD_TYPE=Release",
     "-DENABLE_SHARED=" + ("ON" if win else "OFF"))
 run("cmake", "--build", work, "--config", "Release", "--parallel", "3")
+# The protocol submodule also installs into an absolute path outside the SDK.
+# Stage all Unix destinations without writing to /home or the user's home.
+if not win:
+    env["DESTDIR"] = str(work / "staging")
 run("cmake", "--install", work, "--config", "Release")
+if not win:
+    sdk = Path(env.pop("DESTDIR")) / sdk.relative_to(sdk.anchor)
 checks = []
 for label in (["static", "shared"] if win else ["static"]):
     build = work / label
