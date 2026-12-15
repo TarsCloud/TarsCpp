@@ -1,0 +1,76 @@
+name: Native MySQL client
+on:
+  push:
+    branches:
+      - 'codex/mysql-client-26.10'
+      - 'codex/verify-*/**'
+  workflow_dispatch:
+    inputs:
+      platform:
+        type: choice
+        options: [all, windows, linux, macos]
+        default: all
+permissions:
+  contents: read
+jobs:
+  native:
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - {platform: windows, image: windows-2022}
+          - {platform: linux, image: ubuntu-22.04}
+          - {platform: macos, image: macos-latest}
+    runs-on: ${{ matrix.image }}
+    timeout-minutes: 60
+    name: ${{ matrix.platform }}
+    steps:
+      - id: select
+        shell: bash
+        env:
+          PLATFORM: ${{ matrix.platform }}
+          SELECTION: ${{ inputs.platform }}
+        run: |
+          case "$GITHUB_REF_NAME" in
+            codex/verify-*/*) requested=${GITHUB_REF_NAME#codex/verify-}; requested=${requested%%/*} ;;
+            *) requested=${SELECTION:-all} ;;
+          esac
+          if [[ $requested == all || $requested == "$PLATFORM" ]]; then echo 'build=yes' >> "$GITHUB_OUTPUT"; fi
+      - uses: actions/checkout@v6
+        if: steps.select.outputs.build
+        with:
+          submodules: recursive
+          persist-credentials: false
+      - uses: actions/setup-python@v6
+        if: steps.select.outputs.build
+        with:
+          python-version: '3.12'
+      - name: Install tools
+        if: steps.select.outputs.build
+        shell: bash
+        run: |
+          python -m pip install cmake==3.31.6
+          if [[ $RUNNER_OS == Linux ]]; then
+            sudo apt-get update
+            sudo apt-get install -y bison flex libncurses-dev
+          elif [[ $RUNNER_OS == macOS ]]; then
+            brew install bison flex
+          fi
+      - uses: shogo82148/actions-setup-perl@v1
+        if: steps.select.outputs.build && runner.os == 'Windows'
+        with:
+          perl-version: '5.32'
+          distribution: strawberry
+      - name: Build Release and verify installed SDK
+        if: steps.select.outputs.build
+        shell: bash
+        run: python -u scripts/native-build.py 2>&1 | tee native.log
+      - uses: actions/upload-artifact@v4
+        if: always() && steps.select.outputs.build
+        with:
+          name: mysql-${{ matrix.platform }}-${{ github.run_attempt }}
+          path: |
+            native.log
+            results/*.xml
+            results/*.zip
+          retention-days: 5
