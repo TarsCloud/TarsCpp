@@ -1,13 +1,17 @@
 """Launch or collect a native build without changing the local checkout."""
 import argparse
+from concurrent.futures import ThreadPoolExecutor
+import hashlib
 import json
 import os
 from pathlib import Path
 import secrets
+import shutil
 import subprocess as sp
 import sys
+import tempfile
 import time
-from zipfile import is_zipfile
+from zipfile import BadZipFile, ZipFile, is_zipfile
 import xml.etree.ElementTree as ET
 
 platforms = ("windows", "linux", "macos")
@@ -58,6 +62,53 @@ def launch():
         raise
 
 
+def download(run_id, name, dest):
+    """Fetch a verified archive in ranges so slow connections can resume."""
+    artifacts = api(f"runs/{run_id}/artifacts")["artifacts"]
+    artifact = next((a for a in artifacts if a["name"] == name and not a["expired"]), None)
+    if not artifact or not (artifact.get("digest") or "").startswith("sha256:"):
+        raise ValueError(f"Missing artifact or SHA-256 for {name}")
+    size = artifact["size_in_bytes"]
+    parts = dest / f".parts-{artifact['id']}"
+    parts.mkdir(exist_ok=True)
+    url = f"repos/{repo}/actions/artifacts/{artifact['id']}/zip"
+    chunk = 512 * 1024
+
+    def fetch(start):
+        path = parts / str(start)
+        end = min(size, start + chunk)
+        if path.exists() and path.stat().st_size == end - start:
+            return path
+        for attempt in range(3):
+            try:
+                data = sp.check_output(["gh", "api", url, "-H", f"Range: bytes={start}-{end-1}"],
+                                       timeout=120)
+                if len(data) != end - start:
+                    raise ValueError("Incomplete range response")
+                path.write_bytes(data)
+                return path
+            except (sp.SubprocessError, ValueError):
+                if attempt == 2:
+                    raise
+                time.sleep(3)
+
+    print(f"Downloading {name} ({size / 1048576:.1f} MiB)", flush=True)
+    digest = hashlib.sha256()
+    with tempfile.TemporaryFile() as archive, ThreadPoolExecutor(8) as pool:
+        for part in pool.map(fetch, range(0, size, chunk)):
+            data = part.read_bytes()
+            digest.update(data)
+            archive.write(data)
+        shutil.rmtree(parts)
+        if "sha256:" + digest.hexdigest() != artifact["digest"]:
+            raise ValueError(f"SHA-256 mismatch for {name}")
+        with ZipFile(archive) as z:
+            for member in z.namelist():
+                if member == "native.log" or (Path(member).parent == Path("results")
+                                               and member.endswith((".xml", ".zip"))):
+                    z.extract(member, dest)
+
+
 def collect(run_id):
     run = api(f"runs/{run_id}")
     if run["path"] != ".github/workflows/mysql-native.yml":
@@ -96,13 +147,17 @@ def collect(run_id):
             if rc and status == "success":
                 status = "log download failed"
             if not args.logs_only:
-                rc = sp.call(["gh", "run", "download", str(run_id), "-R", repo, "-D", str(dest),
-                              "-n", f"mysql-{name}-{job['run_attempt']}"])
+                try:
+                    download(run_id, f"mysql-{name}-{job['run_attempt']}", dest)
+                except (OSError, sp.SubprocessError, ValueError, BadZipFile) as error:
+                    print(error, file=sys.stderr)
+                    if status == "success":
+                        status = "SDK download failed"
                 if status == "success":
                     tests = ["static"] if name != "windows" else ["static", "shared", "static-query", "shared-query"]
                     # upload-artifact preserves the results/ directory alongside native.log.
                     files = dest / "results" if (dest / "results").is_dir() else dest
-                    if rc or not is_zipfile(files / "sdk.zip"):
+                    if not is_zipfile(files / "sdk.zip"):
                         status = "SDK download failed"
                     else:
                         for test in tests:
