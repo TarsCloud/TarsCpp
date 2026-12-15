@@ -1,7 +1,9 @@
 ﻿#include "util/tc_json.h"
 
 #include <cmath>
-#if defined(__linux__) && !defined(__ANDROID__)
+#if defined(__APPLE__)
+#include <xlocale.h>
+#elif defined(__linux__) && !defined(__ANDROID__)
 #include <cstdlib>
 #include <locale.h>
 #endif
@@ -632,7 +634,7 @@ JsonValuePtr TC_Json::getNum(BufferJsonReader &reader, char head)
 	}
 
 	// Longer decimals and exponents need the complete token.
-#if defined(__linux__) && !defined(__ANDROID__)
+#if defined(__APPLE__) || (defined(__linux__) && !defined(__ANDROID__))
 	struct NumericLocale
 	{
 		locale_t value = newlocale(LC_NUMERIC_MASK, "C", nullptr);
@@ -640,11 +642,19 @@ JsonValuePtr TC_Json::getNum(BufferJsonReader &reader, char head)
 	};
 	static const NumericLocale locale;
 	char token[128];
-	if (locale.value && size_t(it - start) < sizeof(token))
+	if (locale.value)
 	{
-		std::memcpy(token, start, it - start);
-		token[it - start] = 0;
-		p->value = strtod_l(token, nullptr, locale.value);
+		// libc++ streams report failure for valid subnormals and underflow.
+		if (size_t(it - start) < sizeof(token))
+		{
+			std::memcpy(token, start, it - start);
+			token[it - start] = 0;
+			p->value = strtod_l(token, nullptr, locale.value);
+		}
+		else
+		{
+			p->value = strtod_l(string(start, it).c_str(), nullptr, locale.value);
+		}
 		if (!std::isfinite(p->value)) throw invalid();
 	}
 	else
