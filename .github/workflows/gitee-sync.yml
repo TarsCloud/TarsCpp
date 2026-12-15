@@ -12,9 +12,13 @@ jobs:
     runs-on: ubuntu-latest
     steps:
       - name: Checkout source code
-        uses: actions/checkout@v1
+        uses: actions/checkout@v6
       - name: Mirror Github to Gitee
         uses: Yikun/hub-mirror-action@v1.2
+        # Install the mirror script's packages outside the container's system Python.
+        env:
+          PIP_TARGET: /tmp/mirror-deps
+          PYTHONPATH: /tmp/mirror-deps
         with:
           src: github/TarsCloud
           dst: gitee/TarsCloud
@@ -22,6 +26,6 @@ jobs:
           dst_token: ${{ secrets.GITEE_TOKEN }}
           account_type: org
           timeout: 600
-          debug: true
+          debug: false
           force_update: true
           static_list: "TarsCpp"

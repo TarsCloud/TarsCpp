@@ -6,10 +6,6 @@ on:
     - master
     - "codex/release-*"
 
-# Bundled third-party projects still declare CMake 2.x compatibility.
-env:
-  CMAKE_POLICY_VERSION_MINIMUM: "3.5"
-
 jobs:
   build:
 
@@ -24,8 +20,14 @@ jobs:
     - run: perl -V
     - name: git
       run: git submodule update --init --recursive
+    # The bundled MySQL connector uses policies removed in CMake 4.
+    - name: Install CMake 3
+      run: |
+        python -m venv "$env:RUNNER_TEMP/cmake3"
+        & "$env:RUNNER_TEMP/cmake3/Scripts/python.exe" -m pip install cmake==3.31.6
+        "$env:RUNNER_TEMP/cmake3/Scripts" >> $env:GITHUB_PATH
     - name: configure
-      run: mkdir build;cd build; cmake --version; cmake .. -A x64 -DTARS_MYSQL=ON -DTARS_PROTOBUF=ON  -DTARS_SSL=ON
+      run: cmake -S . -B build -A x64 -DTARS_MYSQL=ON -DTARS_PROTOBUF=ON  -DTARS_SSL=ON
     - name: make
       run: |
         cmake --build build --config Release 2>&1 | Tee-Object build.log
