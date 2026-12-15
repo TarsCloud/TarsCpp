@@ -4,6 +4,11 @@ on:
   push:
     branches:
     - master
+    - "codex/release-*"
+
+# Bundled third-party projects still declare CMake 2.x compatibility.
+env:
+  CMAKE_POLICY_VERSION_MINIMUM: "3.5"
 
 jobs:
   build:
@@ -11,7 +16,7 @@ jobs:
     runs-on: ubuntu-latest
     
     steps:
-    - uses: actions/checkout@v2
+    - uses: actions/checkout@v4
     - name: install
       run: sudo apt-get install -y bison flex cmake psmisc libncurses5-dev zlib1g-dev; cmake --version
     - name: git

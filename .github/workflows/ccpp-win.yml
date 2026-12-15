@@ -4,14 +4,19 @@ on:
   push:
     branches:
     - master
+    - "codex/release-*"
+
+# Bundled third-party projects still declare CMake 2.x compatibility.
+env:
+  CMAKE_POLICY_VERSION_MINIMUM: "3.5"
 
 jobs:
   build:
 
-    runs-on: windows-2019
+    runs-on: windows-2022
     
     steps:
-    - uses: actions/checkout@v2
+    - uses: actions/checkout@v4
     - uses: shogo82148/actions-setup-perl@v1
       with:
         perl-version: '5.32'
@@ -20,6 +25,6 @@ jobs:
     - name: git
       run: git submodule update --init --recursive
     - name: configure
-      run: mkdir build;cd build; cmake --version; cmake .. -A X64 -DTARS_MYSQL=ON -DTARS_PROTOBUF=ON  -DTARS_SSL=ON
+      run: mkdir build;cd build; cmake --version; cmake .. -A x64 -DTARS_MYSQL=ON -DTARS_PROTOBUF=ON  -DTARS_SSL=ON
     - name: make
       run: cd build; cmake --build . --config release
