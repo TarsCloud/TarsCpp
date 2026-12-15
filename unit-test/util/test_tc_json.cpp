@@ -389,6 +389,9 @@ TEST_F(JsonTest, parseNumberLimits)
     EXPECT_EQ(0.12345678901234568, number("0.1234567890123456789"));
     EXPECT_EQ(1.0, number("1" + string(150, '0') + "e-150"));
     EXPECT_EQ(0.0, number("1e-9999"));
+    EXPECT_TRUE(std::signbit(number("-1e-9999")));
+    EXPECT_EQ(std::numeric_limits<double>::denorm_min(), number("4.9406564584124654e-324"));
+    EXPECT_EQ(std::numeric_limits<double>::denorm_min(), number("4.94" + string(140, '0') + "e-324"));
     EXPECT_EQ(INT64_MAX, JsonValueNum(1e100).lvalue);
     EXPECT_EQ(INT64_MIN, JsonValueNum(-1e100).lvalue);
     EXPECT_EQ(0, JsonValueNum(std::numeric_limits<double>::quiet_NaN()).lvalue);
@@ -496,7 +499,7 @@ TEST_F(JsonTest, decimalRoundingAcrossConversionBoundaries)
 {
     // Compare exact doubles, including the 15-digit and 128-byte boundaries.
     vector<string> tokens = {"0.3", "0.30000000000000004", "1.7976931348623157e308",
-        "2.2250738585072014e-308", "4.9406564584124654e-324",
+        "2.2250738585072014e-308",
         "1.00000000000000011102230246251565404236316680908203125"};
     for (int length : {126, 127, 128, 129})
         tokens.push_back("1." + string(length - 5, '2') + "e-1");

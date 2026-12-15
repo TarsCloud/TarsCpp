@@ -1,3 +1,42 @@
+# v3.0.24 20261215
+## en
+
+### Added
+- Add WebSocket client sessions to TC_HttpAsync with text and binary messages.
+- Add a dependency-free YAML parser and JsonNode and XmlNode convenience APIs.
+
+### Changed
+- Reduce allocations and copies in TARS/TUP decoding, HTTP parsing and large TCP responses.
+- Batch server queue reads and TCP sends, and reuse objects in thread-local pools.
+- Improve TC_Config parsing, lookups and tree merging. Save pending logs locally on shutdown.
+- Rebuild applications and dependent libraries together. Public class layouts, including TC_HttpAsync and TC_NetWorkBuffer, have changed.
+
+### Fixed
+- Fix consistent-hash lookup at the largest hash value and retain GCC 4.8 compatibility for snapshot access.
+- Fix Linux clock synchronization and edge-triggered event draining.
+- Report RPC connection errors promptly and avoid request ID collisions in concurrent WUP forwarding.
+- Fix JSON number conversions, including subnormal values and underflow on macOS, and double-field decoding.
+- Build protoc before generating gRPC example sources during parallel builds.
+
+## cn
+
+### 新增
+- TC_HttpAsync 新增 WebSocket 客户端，支持文本和二进制消息。
+- 新增无第三方依赖的 YAML 解析器，以及 JsonNode 和 XmlNode 便捷接口。
+
+### 变更
+- 减少 TARS/TUP 解码、HTTP 解析和 TCP 大包回包时的内存分配和复制。
+- 服务端支持批量出队、TCP 攒批发送和线程本地对象池复用。
+- 优化 TC_Config 解析、查询和配置树合并，退出时将待发送日志保存到本地。
+- 升级时请一并重新编译应用和依赖库。TC_HttpAsync、TC_NetWorkBuffer 等公共类的内存布局已变化。
+
+### 修复
+- 修复一致性哈希查找最大哈希值时的越界问题，快照访问兼容 GCC 4.8。
+- 修复 Linux 时钟同步竞争和边缘触发事件未完全排空的问题。
+- RPC 连接出错时及时返回，避免 WUP 并发转发时请求编号冲突。
+- 修复 JSON 数值转换及 double 字段解码问题，正确处理 macOS 上的非规格化数和浮点下溢。
+- 修复并行构建 gRPC 示例时 protoc 尚未就绪的问题。
+
 # v3.0.23 20260914
 ## en
 

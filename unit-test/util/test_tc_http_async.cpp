@@ -2,6 +2,8 @@
 // Created by jarod on 2020/2/20.
 //
 
+#include <chrono>
+#include <future>
 #include "util/tc_http.h"
 #include "util/tc_common.h"
 #include "util/tc_http_async.h"
@@ -67,9 +69,11 @@ public:
 	virtual void onSucc(TC_HttpResponse &stHttpResponse)
 	{
 		_rsp = stHttpResponse;
+		_done.set_value(true);
 	}
 	virtual void onFailed(FAILED_CODE ret, const string &info)
 	{
+		_done.set_value(false);
 		LOG_CONSOLE_DEBUG << "onFailed, code:" << ret << ", info:" << info << "," << _sUrl << endl;
 	}
 	virtual void onClose()
@@ -77,6 +81,12 @@ public:
 //		LOG_CONSOLE_DEBUG << "onClose:" << _sUrl << endl;
 	}
 public:
+	bool waitForResponse()
+	{
+		auto result = _done.get_future();
+		return result.wait_for(std::chrono::seconds(12)) == std::future_status::ready && result.get();
+	}
+	std::promise<bool> _done;
 	string _sUrl;
 	TC_HttpResponse _rsp;
 };
@@ -202,9 +212,12 @@ TEST_F(UtilHttpAsyncTest, testAsync)
 
 			ast.doAsyncRequest(stHttpReq, p);
 
-			TC_Common::msleep(50);
-
-			ASSERT_TRUE(callback->_rsp.getContent() == stHttpReq.getContent());
+			if (!callback->waitForResponse())
+			{
+				ADD_FAILURE() << "HTTP request failed or timed out: " << url;
+				break;
+			}
+			EXPECT_EQ(stHttpReq.getContent(), callback->_rsp.getContent());
 		}
 
 		ast.waitForAllDone();
@@ -278,9 +291,12 @@ TEST_F(UtilHttpAsyncTest, testAsyncSSL)
 
 			ast.doAsyncRequest(stHttpReq, p);
 
-			TC_Common::msleep(50);
-
-			ASSERT_TRUE(callback->_rsp.getContent() == stHttpReq.getContent());
+			if (!callback->waitForResponse())
+			{
+				ADD_FAILURE() << "HTTP request failed or timed out: " << url;
+				break;
+			}
+			EXPECT_EQ(stHttpReq.getContent(), callback->_rsp.getContent());
 		}
 
 		ast.waitForAllDone();
@@ -327,9 +343,12 @@ TEST_F(UtilHttpAsyncTest, testAsyncSSLCtxVerify)
 
 			ast.doAsyncRequest(stHttpReq, p);
 
-			TC_Common::msleep(50);
-
-			ASSERT_TRUE(callback->_rsp.getContent() == stHttpReq.getContent());
+			if (!callback->waitForResponse())
+			{
+				ADD_FAILURE() << "HTTP request failed or timed out: " << url;
+				break;
+			}
+			EXPECT_EQ(stHttpReq.getContent(), callback->_rsp.getContent());
 		}
 
 		ast.waitForAllDone();
@@ -374,9 +393,12 @@ TEST_F(UtilHttpAsyncTest, testAsyncSSLCtx)
 
 			ast.doAsyncRequest(stHttpReq, p);
 
-			TC_Common::msleep(50);
-
-			ASSERT_TRUE(callback->_rsp.getContent() == stHttpReq.getContent());
+			if (!callback->waitForResponse())
+			{
+				ADD_FAILURE() << "HTTP request failed or timed out: " << url;
+				break;
+			}
+			EXPECT_EQ(stHttpReq.getContent(), callback->_rsp.getContent());
 		}
 
 		ast.waitForAllDone();
@@ -407,9 +429,8 @@ TEST_F(UtilHttpAsyncTest, testRemoteAsyncSSL)
 
 		ast.doAsyncRequest(stHttpReq, p);
 
-		TC_Common::msleep(50);
-
-		ASSERT_TRUE(callback->_rsp.getStatus() == 200);
+		ASSERT_TRUE(callback->waitForResponse());
+		ASSERT_EQ(200, callback->_rsp.getStatus());
 	}
 
 	ast.waitForAllDone();

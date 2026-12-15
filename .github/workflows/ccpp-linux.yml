@@ -4,20 +4,32 @@ on:
   push:
     branches:
     - master
+    - "codex/release-*"
 
 jobs:
   build:
 
-    runs-on: ubuntu-latest
+    runs-on: ubuntu-22.04
     
     steps:
-    - uses: actions/checkout@v2
+    - uses: actions/checkout@v6
     - name: install
-      run: sudo apt-get install -y bison flex cmake psmisc libncurses5-dev zlib1g-dev; cmake --version
+      run: sudo apt-get install -y bison flex psmisc libncurses-dev zlib1g-dev python3-venv
     - name: git
       run: git submodule update --init --recursive
+    # The bundled MySQL connector uses policies removed in CMake 4.
+    - name: Install CMake 3
+      run: |
+        python3 -m venv "$RUNNER_TEMP/cmake3"
+        "$RUNNER_TEMP/cmake3/bin/python" -m pip install cmake==3.31.6
+        echo "$RUNNER_TEMP/cmake3/bin" >> "$GITHUB_PATH"
     - name: configure
-      run: mkdir build;cd build;cmake .. -DTARS_MYSQL=ON -DTARS_SSL=ON -DTARS_HTTP2=ON -DTARS_PROTOBUF=ON
+      run: cmake -S . -B build -DTARS_MYSQL=ON -DTARS_SSL=ON -DTARS_HTTP2=ON -DTARS_PROTOBUF=ON
     - name: make
-      run: cd build; make -j4
+      shell: bash
+      run: |
+        if ! cmake --build build --parallel 4 2>&1 | tee build.log; then
+          grep -Ei 'fatal error|error:|CMake Error|failed to download|status_code:|status_string:|undefined reference|not found|Error [1-9]' build.log | head -15 | sed 's/^/::error::/' || true
+          exit 1
+        fi
 
