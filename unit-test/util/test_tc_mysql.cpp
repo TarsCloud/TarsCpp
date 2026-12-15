@@ -30,6 +30,15 @@ public:
 
 #ifdef TARS_MYSQL
 
+TEST_F(UtilMysqlTest, clientVersion)
+{
+    EXPECT_STREQ("26.10.0.1", MYSQL_SERVER_VERSION_WITH_UPDATE);
+    EXPECT_EQ(static_cast<unsigned long>(MYSQL_VERSION_ID), mysql_get_client_version());
+    EXPECT_STREQ(LIBMYSQL_VERSION, mysql_get_client_info());
+    TC_Mysql client;
+    ASSERT_NE(nullptr, client.getMysql());
+}
+
 TEST_F(UtilMysqlTest, test80)
 {
     try

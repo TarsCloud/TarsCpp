@@ -22,7 +22,11 @@ gcc版本:          	|   4.1.2及以上版本、glibc-devel
 bison工具版本:      |	2.5及以上版本
 flex工具版本:       |	2.5及以上版本
 cmake版本：       	|   3.2及以上版本
-mysql版本：         |	4.1.17及以上版本
+MySQL C API | 26.10.0.1（Innovation）
+
+默认启用 `TARS_MYSQL=ON`。CMake 从 [CNB 下载源码包](https://cnb.cool/tarsyun/tars/src/-/packages/maven/tars:mysql-client-src/-/tag/26.10.0.1)，校验 SHA-256，只编译静态客户端及其依赖。建议使用 CMake 3.19 及以上版本，Linux 构建需要 GCC 11 或更新版本，以及 ncurses 开发包（Debian 和 Ubuntu 使用 `libncurses-dev`）。关闭 `TARS_SSL` 时需安装 OpenSSL 1.1.1 或更高版本的开发包，启用时复用 Tars 编译的 OpenSSL。无需 MySQL 时可指定 `-DTARS_MYSQL=OFF`。
+
+升级后请使用新版头文件和静态库重新编译应用。TC_Mysql 使用客户端默认策略，优先尝试 TLS，允许回退到未加密连接。MySQL 及第三方组件的许可条款见源码包中的 LICENSE。
 
 编译和安装
 ```

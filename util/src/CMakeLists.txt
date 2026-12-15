@@ -27,6 +27,9 @@ list(APPEND DIR_SRCS ${MAKE_SRC})
 add_library(tarsutil STATIC ${DIR_SRCS})
 
 add_dependencies(tarsutil thirdparty)
+if(TARS_MYSQL)
+    target_link_libraries(tarsutil INTERFACE ${LIB_MYSQL})
+endif()
 
 install(TARGETS tarsutil
         LIBRARY DESTINATION lib
