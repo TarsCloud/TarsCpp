@@ -5,7 +5,6 @@ import secrets
 import shutil
 import subprocess as sp
 import sys
-import tempfile
 import time
 
 win = sys.platform == "win32"
@@ -54,6 +53,7 @@ def windows_mysql(executables):
 
 
 if win:
+    run("perl", "-e", 'die "Native Perl required" unless $^O eq "MSWin32"')
     env["CL"] = "/MP4"
     env["PATH"] = os.pathsep.join([str(sdk / p) for p in ("lib", "thirdparty/bin")] + [env["PATH"]])
 run("cmake", "--version")

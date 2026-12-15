@@ -18,9 +18,9 @@ jobs:
       fail-fast: false
       matrix:
         include:
-          - {platform: windows, image: windows-2022}
-          - {platform: linux, image: ubuntu-22.04}
-          - {platform: macos, image: macos-latest}
+          - {platform: windows, image: windows-2022, shell: pwsh}
+          - {platform: linux, image: ubuntu-22.04, shell: bash}
+          - {platform: macos, image: macos-latest, shell: bash}
     runs-on: ${{ matrix.image }}
     timeout-minutes: 60
     name: ${{ matrix.platform }}
@@ -63,7 +63,8 @@ jobs:
           distribution: strawberry
       - name: Build Release and verify installed SDK
         if: steps.select.outputs.build
-        shell: bash
+        # Git Bash prepends Cygwin Perl ahead of Strawberry Perl on Windows.
+        shell: ${{ matrix.shell }}
         run: python -u scripts/native-build.py 2>&1 | tee native.log
       - uses: actions/upload-artifact@v4
         if: always() && steps.select.outputs.build
