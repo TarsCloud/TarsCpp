@@ -32,9 +32,14 @@ def windows_mysql(executables):
     data = work / "db"
     opts = [server, "--no-defaults", f"--datadir={data}", "--console"]
     run(*opts, "--initialize-insecure")
-    proc = sp.Popen([*opts, "--bind-address=127.0.0.1", "--port=33307", "--mysqlx=OFF"])
+    # mysqld on Windows can spawn a monitor process. Keep both processes
+    # off the CI output pipe and shut down the server over its private port.
+    connection = ["--no-defaults", "--protocol=tcp", "-h127.0.0.1", "-P33307", "-uroot"]
+    with (work / "mysqld.log").open("wb") as log:
+        proc = sp.Popen([*opts, "--bind-address=127.0.0.1", "--port=33307", "--mysqlx=OFF"],
+                        stdin=sp.DEVNULL, stdout=log, stderr=sp.STDOUT)
     try:
-        cli = [client, "--no-defaults", "--protocol=tcp", "-h127.0.0.1", "-P33307", "-uroot"]
+        cli = [client, *connection]
         for _ in range(60):
             if proc.poll() is not None:
                 raise RuntimeError("MySQL stopped before accepting connections")
@@ -50,8 +55,14 @@ def windows_mysql(executables):
         for label, exe in executables:
             run(exe, "--gtest_filter=NativeMySQL.query", f"--gtest_output=xml:{out}/{label}-query.xml")
     finally:
-        proc.terminate()
-        proc.wait(timeout=30)
+        if proc.poll() is None:
+            try:
+                run(server.with_name("mysqladmin.exe"), *connection, "shutdown", timeout=45)
+                proc.wait(timeout=30)
+            finally:
+                if proc.poll() is None:
+                    sp.run(["taskkill", "/PID", str(proc.pid), "/T", "/F"], timeout=15)
+        print("MySQL process exited", proc.returncode)
 
 
 if win:
