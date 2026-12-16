@@ -15,6 +15,7 @@
  */
 
 #include "servant/Servant.h"
+#include "util/tc_thread_storage.h"
 #include "servant/BaseF.h"
 #include "servant/Application.h"
 #include "servant/AppCache.h"
@@ -25,7 +26,10 @@
 namespace tars
 {
 
-static thread_local shared_ptr<CallbackThreadData> g_sp;
+static shared_ptr<CallbackThreadData> &callbackStorage()
+{
+    return detail::threadValue<shared_ptr<CallbackThreadData>>();
+}
 
 Servant::Servant() //:_handle(NULL)
 {
@@ -163,19 +167,17 @@ CallbackThreadData::CallbackThreadData():_contextValid(false)
 
 CallbackThreadData * CallbackThreadData::getData()
 {
-    if(!g_sp)
+    auto &data = callbackStorage();
+    if (!data)
     {
-        g_sp.reset(new CallbackThreadData());
+        data.reset(new CallbackThreadData());
     }
-    return g_sp.get();
+    return data.get();
 }
 
 void CallbackThreadData::reset()
 {
-    if(g_sp)
-    {
-        g_sp.reset();
-    }
+    callbackStorage().reset();
 }
 
 void CallbackThreadData::setResponseContext(const map<std::string, std::string> & context)

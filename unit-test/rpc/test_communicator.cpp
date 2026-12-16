@@ -140,7 +140,7 @@ TEST_F(HelloTest, testNotifyBussThreadQuit)
 	startServer(server, (TC_EpollServer::SERVER_OPEN_COROUTINE) 0);
 
 //	for(int i = 0; i < 5000; i++)
-	for(int i = 0; i < 1000; i++)
+	for(int i = 0; i < _count; i++)
 	{
 		{
 			std::thread th1([&]()
@@ -271,7 +271,7 @@ TEST_F(HelloTest, testCommunicator)
 {
 	HelloServer server;
 	startServer(server, (TC_EpollServer::SERVER_OPEN_COROUTINE) 0);
-	for(int i = 0; i < 10000; i++)
+	for(int i = 0; i < 10 * _count; i++)
 	{
 		if(i%1000 == 0)
 			cout << "count: " << i << endl;

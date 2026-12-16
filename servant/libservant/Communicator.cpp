@@ -50,20 +50,9 @@ Communicator::Communicator()
 }
 
 Communicator::Communicator(TC_Config& conf, const string& domain/* = CONFIG_ROOT_PATH*/)
-: _initialized(false)
-, _terminating(false)
-, _timeoutLogFlag(true)
-, _keepAliveInterval(0)
-// #ifdef TARS_OPENTRACKING
-// , _traceManager(NULL)
-// #endif
+: Communicator()
 {
     setProperty(conf, domain);
-
-#if TARS_SSL
-	_ctx = TC_OpenSSL::newCtx("", "", "", false, "");
-#endif
-
 }
 
 Communicator::~Communicator()

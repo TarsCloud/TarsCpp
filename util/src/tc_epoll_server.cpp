@@ -15,6 +15,7 @@
  */
 
 #include "util/tc_epoll_server.h"
+#include "util/tc_thread_storage.h"
 #include "util/tc_coroutine.h"
 #if TARGET_PLATFORM_WINDOWS
 #include <ws2tcpip.h>
@@ -369,7 +370,7 @@ void TC_EpollServer::Handle::handleOnceThread()
     handleCustomMessage(true);
 
     constexpr size_t kMaxBatch = 100;
-    thread_local deque<shared_ptr<RecvContext>> tl_batch;
+    auto &tl_batch = detail::threadValue<deque<shared_ptr<RecvContext>>>();
     tl_batch.clear();
 
     const size_t batchCount = _dataBuffer->popBatch(_handleIndex, tl_batch, kMaxBatch);

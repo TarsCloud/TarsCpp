@@ -1,5 +1,6 @@
 ﻿#include "util/tc_common.h"
 #include <thread>
+#include <future>
 #include "gtest/gtest.h"
 #include "test_server.h"
 
@@ -110,13 +111,38 @@ TEST_F(UtilEpollServerTest, RunTcp)
 	}
 }
 
+// Manual listen and cancellation run asynchronously. Inspect the socket on
+// its owning loop before testing the client, even on a slow host.
+static bool waitForListener(MyTcpServer &server, bool expected)
+{
+	auto adapter = server._epollServer->getBindAdapter("TcpManualAdapter");
+	const auto deadline = std::chrono::steady_clock::now() + std::chrono::seconds(3);
+	while (std::chrono::steady_clock::now() < deadline)
+	{
+		auto state = std::make_shared<std::promise<bool>>();
+		auto ready = state->get_future();
+		server._epollServer->getEpoller()->postDelayed(10, [adapter, state] {
+			state->set_value(adapter->getSocket().isValid());
+		});
+		if (ready.wait_until(deadline) != std::future_status::ready)
+			return false;
+		if (ready.get() == expected)
+			return true;
+	}
+	return false;
+}
+
 TEST_F(UtilEpollServerTest, RunEnableManualListen)
 {
-//	int i = 0;
 	for(int i = 0; i <= TC_EpollServer::NET_THREAD_MERGE_HANDLES_CO; i++)
 	{
 		MyTcpServer server;
 		startManualServer(server, (TC_EpollServer::SERVER_OPEN_COROUTINE)i);
+		struct StopOnExit
+		{
+			MyTcpServer &server;
+			~StopOnExit() { server.terminate(); }
+		} guard{server};
 
 		TC_TCPClient client(TEST_HOST_EP.getHost(), TEST_HOST_EP.getPort(), TEST_HOST_EP.getTimeout());
 		int iRet = 0;
@@ -124,26 +150,24 @@ TEST_F(UtilEpollServerTest, RunEnableManualListen)
 		size_t recvLenth = 1024;
 
 		iRet = client.sendRecv("abc", 3, recvBuffer, recvLenth);
-		ASSERT_TRUE(iRet == -6);
+		ASSERT_EQ(TC_ClientSocket::EM_CONNECT, iRet);
 
 		server.startManualListen();
-        TC_Common::msleep(50);
+		ASSERT_TRUE(waitForListener(server, true));
 		iRet = client.sendRecv("abc", 3, recvBuffer, recvLenth);
-		ASSERT_TRUE(iRet == 0);
+		ASSERT_EQ(TC_ClientSocket::EM_SUCCESS, iRet);
 		ASSERT_TRUE(string(recvBuffer, recvLenth) == "abc");
 
 		server.cancelManualListen();
-        TC_Common::msleep(50);
+		ASSERT_TRUE(waitForListener(server, false));
 		iRet = client.sendRecv("abc", 3, recvBuffer, recvLenth);
 		ASSERT_TRUE(iRet != TC_ClientSocket::EM_SUCCESS);
 
 		server.startManualListen();
-        TC_Common::msleep(50);
+		ASSERT_TRUE(waitForListener(server, true));
 		iRet = client.sendRecv("abc", 3, recvBuffer, recvLenth);
-		ASSERT_TRUE(iRet == 0);
+		ASSERT_EQ(TC_ClientSocket::EM_SUCCESS, iRet);
 		ASSERT_TRUE(string(recvBuffer, recvLenth) == "abc");
-
-		stopServer(server);
 	}
 }
 

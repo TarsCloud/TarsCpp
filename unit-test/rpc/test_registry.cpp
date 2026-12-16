@@ -156,6 +156,9 @@ stopServer(rpc3Server); }
 class RegistryWorkers
 {
     atomic<bool> done{false};
+    atomic<bool> refresh{false};
+    atomic<size_t> initialCalls{0};
+    atomic<size_t> refreshedCalls{0};
     vector<thread> threads;
 public:
     void start(function<void()> call)
@@ -166,6 +169,14 @@ public:
             scheduler->go([&] {
                 try {
                     call();
+                    ++initialCalls;
+                    while (!refresh && !done)
+                        scheduler->sleep(10);
+                    if (!done)
+                    {
+                        call();
+                        ++refreshedCalls;
+                    }
                 } catch (const std::exception &e) {
                     ADD_FAILURE() << e.what();
                 }
@@ -175,6 +186,17 @@ public:
             });
             scheduler->run();
         });
+    }
+
+    bool waitForCalls(bool second = false)
+    {
+        if (second)
+            refresh = true;
+        const auto &calls = second ? refreshedCalls : initialCalls;
+        const auto deadline = std::chrono::steady_clock::now() + std::chrono::seconds(15);
+        while (calls.load() != threads.size() && std::chrono::steady_clock::now() < deadline)
+            TC_Common::msleep(10);
+        return calls.load() == threads.size();
     }
 
     ~RegistryWorkers()
@@ -306,9 +328,9 @@ TEST_F(HelloTest, registryRpcCheckUpdateList)
 	//构建多个线程, 都完成hello的调用
 	RegistryWorkers workers;
 	for (int i = 0; i < 3; ++i)
-		workers.start([&] { HELLO_CALL wait(6500); HELLO_CALL });
+		workers.start([&] { HELLO_CALL });
 
-	TC_Common::msleep(200);
+	ASSERT_TRUE(workers.waitForCalls());
 
 	vector<shared_ptr<CommunicatorEpoll>> v = comm->getAllCommunicatorEpoll();
 
@@ -364,6 +386,7 @@ TEST_F(HelloTest, registryRpcCheckUpdateList)
 
 	HELLO_CALL
 
+	ASSERT_TRUE(workers.waitForCalls(true));
 	stopServer(rpc2Server);
 
 	wait(1000);
@@ -408,9 +431,9 @@ TEST_F(HelloTest, registryHttpRpcCheckUpdateList)
 
 	//构建多个线程, 都完成hello的调用
 	RegistryWorkers workers;
-	workers.start([&] { HTTP_CALL wait(6200); HTTP_CALL });
+	workers.start([&] { HTTP_CALL });
 
-	TC_Common::msleep(200);
+	ASSERT_TRUE(workers.waitForCalls());
 
 	vector<shared_ptr<CommunicatorEpoll>> v = comm->getAllCommunicatorEpoll();
 
@@ -454,6 +477,10 @@ TEST_F(HelloTest, registryHttpRpcCheckUpdateList)
 	wait(6000);
 	//调用, 触发ip list更新
 	HTTP_CALL
+	// Refresh is asynchronous. Drive all five connections on both public
+	// epolls again so each can consume the new endpoint list.
+	HTTP_CALL
+	ASSERT_TRUE(workers.waitForCalls(true));
 	stopServer(rpc2Server);
 	wait(100);
 	stopServer(rpc3Server);

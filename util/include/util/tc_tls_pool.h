@@ -1,6 +1,7 @@
 #pragma once
 
 #include <atomic>
+#include "util/tc_thread_storage.h"
 #include <cstddef>
 #include <cstdint>
 #include <memory>
@@ -46,8 +47,7 @@ struct TlsSlabFreelist
 
     static TlsSlabFreelist& instance()
     {
-        thread_local TlsSlabFreelist tl_list;
-        return tl_list;
+        return threadValue<TlsSlabFreelist>();
     }
 };
 

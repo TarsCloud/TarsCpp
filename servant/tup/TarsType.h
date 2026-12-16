@@ -20,7 +20,7 @@
 #ifdef __linux__
 #include <netinet/in.h>
 #elif _WIN32
-#include <WinSock2.h>
+#include <winsock2.h>
 #endif
 
 // #include <netinet/in.h>

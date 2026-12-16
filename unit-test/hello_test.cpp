@@ -493,17 +493,15 @@ void HelloTest::checkSyncOnce(HelloPrx prx)
 
 void HelloTest::checkASyncOnce(HelloPrx prx)
 {
-	// HelloPrx prx = getObj<HelloPrx>(comm, adapter);
-
-	atomic<int> callback_count{0};
-
-	HelloPrxCallbackPtr p(new ClientHelloCallback(prx, callback_count));
-
+	// The callback issues a second RPC. Keep the counter alive even on timeout.
+	auto *callback = new ClientHelloCallback(prx);
+	HelloPrxCallbackPtr p(callback);
 	prx->async_testHello(p, 0, _buffer);
 
-	wait(100);
-
-	ASSERT_TRUE(callback_count == 2);
+	const auto deadline = std::chrono::steady_clock::now() + std::chrono::seconds(5);
+	while (callback->nestedCalls.load() < 2 && std::chrono::steady_clock::now() < deadline)
+		wait(10);
+	ASSERT_EQ(2, callback->nestedCalls.load());
 }
 
 void HelloTest::checkSync(Communicator *comm, const string &adapter)

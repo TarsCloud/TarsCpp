@@ -4,6 +4,7 @@
 #include "gtest/gtest.h"
 #include "certs.h"
 
+#include <cstdlib>
 #include <mutex>
 #include <iostream>
 
@@ -66,7 +67,7 @@ struct ClientHelloCallback : public HelloPrxCallback
 	{
 	}
 
-	ClientHelloCallback(HelloPrx prx, std::atomic<int> &count) : _prx(prx), callback_count(count)
+	explicit ClientHelloCallback(HelloPrx prx) : _prx(prx), callback_count(nestedCalls)
 	{
 	}
 
@@ -113,6 +114,7 @@ struct ClientHelloCallback : public HelloPrxCallback
 	int     cur;
 	int     count;
 	string  buffer;
+	std::atomic<int> nestedCalls{0};
 	std::atomic<int> &callback_count;
 
 };
@@ -204,6 +206,15 @@ public:
 
 	virtual void SetUp()
 	{
+		if (const char* value = std::getenv("TARS_TEST_RPC_COUNT"))
+		{
+			char* end = nullptr;
+			const long count = std::strtol(value, &end, 10);
+			ASSERT_TRUE(end != value && *end == 0 && count >= 2 && count <= 1000)
+				<< "TARS_TEST_RPC_COUNT must be between 2 and 1000";
+			_count = static_cast<int>(count);
+			RecordProperty("rpc_count", _count);
+		}
 		_buffer.assign(100, 'a');
 
 		_conf = CONFIG();
