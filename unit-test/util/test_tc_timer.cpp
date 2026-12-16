@@ -123,7 +123,12 @@ TEST_F(UtilTimerTest, testRepeatTask)
 	// Check cumulative cadence so one delayed wakeup does not fail the test.
 	const auto elapsed = chrono::duration_cast<chrono::milliseconds>(ticks.back() - start).count();
 	EXPECT_GE(elapsed, 20 * 49);
+#if TARGET_PLATFORM_WINDOWS
+	// Each wait can round up by one Windows timer tick (about 16 ms).
+	EXPECT_LE(elapsed, 20 * (50 + 16));
+#else
 	EXPECT_LE(elapsed, 20 * 56);
+#endif
 }
 
 struct AAA
