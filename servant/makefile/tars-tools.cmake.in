@@ -12,6 +12,15 @@ set(TARS2CPP "${TARS_PATH}/tools/tars2cpp" CACHE STRING "set tars2cpp path")
 set(TARSMERGE "${TARS_PATH}/tools/tarsmerge" CACHE STRING "set tarsmerge path")
 endif()
 
+# Store only the kind of tool installed. Resolve its location after relocation.
+if(@TARS_SDK_UNIFIED@ AND NOT CMAKE_CROSSCOMPILING AND
+   ("${TARS2CPP}" STREQUAL "${TARS_PATH}/tools/tars2cpp" OR
+    "${TARS2CPP}" STREQUAL "${TARS_PATH}/tools/tars2cpp.exe"))
+    set(_tars_sdk_compiler "${TARS2CPP}")
+endif()
+include("${CMAKE_CURRENT_LIST_DIR}/tars-compiler.cmake")
+unset(_tars_sdk_compiler)
+
 option(TARS_MYSQL "open mysql support" @TARS_MYSQL@)
 option(TARS_SSL "open ssl support" @TARS_SSL@)
 option(TARS_HTTP2 "open http2 support" @TARS_HTTP2@)
@@ -196,13 +205,7 @@ function(gen_tars TARGET)
 
 			set(CUR_TARS_GEN ${TARS_PATH}/${TARS_NAME}.h)
 
-			add_custom_command(
-					OUTPUT ${CUR_TARS_GEN}
-					WORKING_DIRECTORY ${TARS_PATH}
-					COMMAND ${TARS2CPP} ${TARS_TOOL_FLAG} ${TARS_FILE}
-					COMMENT "${TARS2CPP} ${TARS_TOOL_FLAG} ${TARS_FILE}"
-					DEPENDS ${TARS2CPP} ${TARS_FILE}
-			)
+			tars_generate_header("${TARS_FILE}" "${CUR_TARS_GEN}" ${TARS_TOOL_FLAG})
 
 			list(APPEND OUT_TARS_H_LIST ${CUR_TARS_GEN})
 

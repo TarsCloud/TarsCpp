@@ -10,7 +10,7 @@ aux_source_directory(. DIR_SRCS)
 
 add_library(tarsservant STATIC ${DIR_SRCS})
 
-add_dependencies(tarsservant tarsparse COPY-SERVENT-TARS)
+add_dependencies(tarsservant tarsutil tarsparse COPY-SERVENT-TARS)
 
 install(TARGETS tarsservant
         LIBRARY DESTINATION lib

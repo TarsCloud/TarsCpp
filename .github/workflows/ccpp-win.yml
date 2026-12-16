@@ -26,6 +26,10 @@ jobs:
         python -m venv "$env:RUNNER_TEMP/cmake3"
         & "$env:RUNNER_TEMP/cmake3/Scripts/python.exe" -m pip install cmake==3.31.6
         "$env:RUNNER_TEMP/cmake3/Scripts" >> $env:GITHUB_PATH
+    - name: Install locked host compiler
+      env:
+        TARSC_MIRROR: ${{ vars.TARSC_MIRROR }}
+      run: '& .\scripts\install-tarsc.ps1'
     - name: configure
       run: cmake -S . -B build -A x64 -DTARS_MYSQL=ON -DTARS_PROTOBUF=ON  -DTARS_SSL=ON
     - name: make

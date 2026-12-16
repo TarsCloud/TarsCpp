@@ -1,5 +1,8 @@
 Tars整体介绍文档请阅读: https://tarscloud.gitbook.io/
 
+> [TarsCpp 使用统一编译器（预览）](tools/tarsc.zh.md)
+
+
 该工程是Tars RPC框架C++语言的源代码
 
 目录名称 |功能
@@ -40,3 +43,13 @@ make install
 ```
 
 详细安装参见[案例文档](https://tarscloud.github.io/TarsDocs/)
+
+
+### 安装 IDL 编译器
+
+首次生成代码前执行 `sh scripts/install-tarsc.sh`，Windows PowerShell 执行 `.\scripts\install-tarsc.ps1`。脚本按 `tarsc.lock` 校验并安装当前主机的编译器。各项目共享 `~/.tars/versions` 或 `TARSC_CACHE_DIR`。离线时追加 `--assets 目录`（PowerShell 用 `-Assets 目录`），提供同批 ZIP。
+
+
+## TARS v1 Push Callback
+
+用新版 tarsc 生成代理后，可继承 `ComplexServicePushCallback<PushNotice>` 并实现 `onPush(const PushNotice&)`，再调用 `prx->tars_set_push_callback(cb)`。服务端将通知结构体的字段写入 TarsOutputStream，使用 `current->sendPushResponse(0, "onNotice", os)`。已有方法级回调继续使用原来的方法名和参数布局。

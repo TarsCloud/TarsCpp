@@ -64,11 +64,18 @@ jobs:
       - name: Build Release and verify installed SDK
         if: steps.select.outputs.build && runner.os != 'Windows'
         shell: bash
-        run: python -u scripts/native-build.py 2>&1 | tee native.log
+        env:
+          TARSC_MIRROR: ${{ vars.TARSC_MIRROR }}
+        run: |
+          sh scripts/install-tarsc.sh
+          python -u scripts/native-build.py 2>&1 | tee native.log
       - name: Build Release and verify installed SDK
         if: steps.select.outputs.build && runner.os == 'Windows'
         shell: pwsh
+        env:
+          TARSC_MIRROR: ${{ vars.TARSC_MIRROR }}
         run: |
+          & .\scripts\install-tarsc.ps1
           python -u scripts/native-build.py 2>&1 | Tee-Object native.log
           exit $LASTEXITCODE
       - uses: actions/upload-artifact@v4

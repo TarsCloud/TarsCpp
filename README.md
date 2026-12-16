@@ -1,5 +1,8 @@
 [点我查看中文版](README.zh.md)
 
+> [TarsCpp with the unified compiler (preview)](tools/tarsc.md)
+
+
 This project is the source code of the Tars RPC framework C++ language.
 
 Directory |Features
@@ -40,3 +43,13 @@ make install
 ```
 
 Detailed [reference](https://tarscloud.github.io/TarsDocs_en/)
+
+
+### Install the IDL compiler
+
+Before generating code, run `sh scripts/install-tarsc.sh` or `.\scripts\install-tarsc.ps1` in Windows PowerShell. The installer verifies the host tool against `tarsc.lock` and shares it through `~/.tars/versions` or `TARSC_CACHE_DIR`. For offline use, pass `--assets DIRECTORY` (PowerShell `-Assets DIRECTORY`) with the matching ZIP.
+
+
+## TARS v1 Push Callback
+
+Regenerate bindings with tarsc, implement `onPush(const PushNotice&)` in a subclass of `ComplexServicePushCallback<PushNotice>`, and register it with `prx->tars_set_push_callback(cb)`. Write the fields with notice.writeTo(os) and send with `current->sendPushResponse(0, "onNotice", os)`. Existing method-based callbacks retain their original method names and parameter layouts.

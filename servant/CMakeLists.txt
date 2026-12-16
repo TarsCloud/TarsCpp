@@ -17,13 +17,12 @@ macro(complice_tars OUT_DEPENDS_LIST HEADER INCLUDE)
 
     #设置tars生成后, cpp文件因为h文件的include路径
     set(HEADER_STRING)
-    if (NOT "${HEADER}" STREQUAL "")
+    if (_tars_host_compiler AND NOT "${HEADER}" STREQUAL "")
         set(HEADER_STRING "--header=${HEADER}")
     endif ()
 
     #设置tars文件搜索路径
     set(INCLUDE_STRING "")
-    set(HEADER_STRING)
     if (NOT "${INCLUDE}" STREQUAL "")
         set(INCLUDE_STRING "--include=${INCLUDE}")
     endif ()
@@ -36,22 +35,9 @@ macro(complice_tars OUT_DEPENDS_LIST HEADER INCLUDE)
         set(TARS_IN ${FILE})
         set(TARS_H ${NAME_WE}.h)
 
-        if(ENABLE_SHARED AND TARS_SSL)
-        add_custom_command(
-                OUTPUT ${CMAKE_CURRENT_SOURCE_DIR}/${TARS_H}
-                WORKING_DIRECTORY ${CMAKE_CURRENT_SOURCE_DIR}
-                DEPENDS tars2cpp ${FILE}
-                COMMAND ${CMAKE_COMMAND} -E env PATH=${CMAKE_BINARY_DIR}/src/openssl/bin/ ${TARS2CPP} --with-tars ${HEADER_STRING} ${INCLUDE_STRING} ${TARS_IN}
-                COMMENT "${TARS2CPP} --with-tars ${HEADER_STRING} ${INCLUDE_STRING} ${TARS_IN}")
-        else()
-        add_custom_command(
-                OUTPUT ${CMAKE_CURRENT_SOURCE_DIR}/${TARS_H}
-                WORKING_DIRECTORY ${CMAKE_CURRENT_SOURCE_DIR}
-                DEPENDS tars2cpp ${FILE}
-                COMMAND ${TARS2CPP} --with-tars ${HEADER_STRING} ${INCLUDE_STRING} ${TARS_IN}
-                COMMENT "${TARS2CPP} --with-tars ${HEADER_STRING} ${INCLUDE_STRING} ${TARS_IN}")
-        endif()
-                
+        tars_generate_header("${TARS_IN}" "${CMAKE_CURRENT_SOURCE_DIR}/${TARS_H}"
+            --with-tars ${HEADER_STRING} ${INCLUDE_STRING})
+
         list(APPEND DEPENDS_LIST ${CMAKE_CURRENT_SOURCE_DIR}/${TARS_H})
 
         #设置需要清除的文件
@@ -69,6 +55,10 @@ macro(complice_tars OUT_DEPENDS_LIST HEADER INCLUDE)
 
 endmacro()
 
+set(TARS_SDK_UNIFIED OFF)
+if(_tars_host_compiler AND NOT CMAKE_CROSSCOMPILING)
+    set(TARS_SDK_UNIFIED ON)
+endif()
 configure_file(${PROJECT_SOURCE_DIR}/makefile/tars-tools.cmake.in ${PROJECT_SOURCE_DIR}/makefile/tars-tools.cmake @ONLY)
 
 add_subdirectory(protocol/servant)
