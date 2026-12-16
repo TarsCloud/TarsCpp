@@ -154,56 +154,36 @@ static shared_ptr<TC_NetWorkBuffer::Buffer> customRequest(RequestPacket& request
 //回调函数
 void ClientHelloCallback::callback_testTrans(int ret, const string &r)
 {
-	ASSERT_TRUE(ret == 0);
-	ASSERT_TRUE(r == buffer);
-	callback_count++;
-
-	if(callback_count == count-1)
-	{
-//		int64_t cost = TC_Common::now2us() - start;
-//		LOG_CONSOLE_DEBUG << "callback_testTrans count:" << count << ", " << cost << " us, avg:" << 1.*cost/count << "us" << endl;
-	}
+	EXPECT_EQ(0, ret);
+	EXPECT_EQ(buffer, r);
+	++callback_count;
 }
 
-//回调函数
 void ClientHelloCallback::callback_testHello(int ret, const string &r)
 {
-	callback_count++;
-
-//    LOG_CONSOLE_DEBUG << "callback_count:" << callback_count << endl;
-	if(!_prx)
+	if (_prx)
 	{
-		ASSERT_TRUE(ret == 0);
-		ASSERT_TRUE(r == buffer);
-
-		if (callback_count == count - 1)
-		{
-//			int64_t cost = TC_Common::now2us() - start;
-//			LOG_CONSOLE_DEBUG << "callback_testHello count:" << count << ", " << cost << " us, avg:" << 1. * cost / count << "us" << endl;
-		}
+		++nestedCalls;
+		string out;
+		int code = _prx->testHello(0, r, out);
+		EXPECT_EQ(0, code);
+		EXPECT_EQ(r, out);
 	}
 	else
 	{
-		string out;
-		int code = _prx->testHello(0, r, out);
-		ASSERT_TRUE(code == 0);
-		ASSERT_TRUE(out == r);
-
-		++callback_count;
+		EXPECT_EQ(0, ret);
+		EXPECT_EQ(buffer, r);
 	}
+
+	// The waiting test may destroy its counter as soon as we publish completion.
+	++callback_count;
 }
 
-void ClientHelloCallback::callback_testSyncTrans(tars::Int32 ret,  const std::string& r)
+void ClientHelloCallback::callback_testSyncTrans(tars::Int32 ret, const std::string& r)
 {
-	ASSERT_TRUE(ret == 0);
-	ASSERT_TRUE(r == buffer);
-	callback_count++;
-
-	if(callback_count == count-1)
-	{
-//		int64_t cost = TC_Common::now2us() - start;
-//		LOG_CONSOLE_DEBUG << "callback_testSyncTrans count:" << count << ", " << cost << " us, avg:" << 1.*cost/count << "us" << endl;
-	}
+	EXPECT_EQ(0, ret);
+	EXPECT_EQ(buffer, r);
+	++callback_count;
 }
 
 void HelloTest::startServer(HelloServer &server, TC_EpollServer::SERVER_OPEN_COROUTINE openCoroutine)
