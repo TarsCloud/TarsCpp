@@ -2,6 +2,9 @@
 #include "util/tc_common.h"
 #include "util/tc_logger.h"
 #include <thread>
+#include <chrono>
+#include <condition_variable>
+#include <mutex>
 #include <iostream>
 #include <cmath>
 #include "gtest/gtest.h"
@@ -43,39 +46,39 @@ TEST_F(UtilEpollTest, OUTEvents)
 
 	shared_ptr<TC_Epoller::EpollInfo> epollInfo = epoller.createEpollInfo(fd.getfd());
 
+	std::mutex mutex;
+	std::condition_variable ready;
 	int out = 0;
-
 	map<uint32_t, TC_Epoller::EpollInfo::EVENT_CALLBACK> callbacks;
-
-	callbacks[EPOLLOUT] = [&](const shared_ptr<TC_Epoller::EpollInfo> &epollInfo){
+	callbacks[EPOLLOUT] = [&](const shared_ptr<TC_Epoller::EpollInfo> &){
+		std::lock_guard<std::mutex> lock(mutex);
 		++out;
+		ready.notify_one();
 		return true;
 	};
 
 	epollInfo->registerCallback(callbacks, EPOLLIN | EPOLLOUT);
 
 	std::thread start([&]{
-		TC_Common::msleep(5);
+		// Consume the initial writable event before rearming the socket.
+		for (int i = 0; i <= 100; ++i)
+		{
+			if (i != 0)
+				epollInfo->mod(EPOLLOUT);
 
-		int i = 100;
-		while(i--) {
-
-			int l = out;
-			epollInfo->mod(EPOLLOUT);
-			TC_Common::msleep(5);
-			ASSERT_TRUE(out - l == 1);
+			std::unique_lock<std::mutex> lock(mutex);
+			ready.wait_for(lock, std::chrono::seconds(2), [&]{ return out > i; });
+			EXPECT_EQ(i + 1, out) << "EPOLLOUT rearm " << i;
+			if (out != i + 1)
+				break;
 		}
-
-		TC_Common::msleep(5);
-
+		// Always release loop(), including on a missing or duplicate callback.
 		epoller.terminate();
 	});
 
 	epoller.loop(1000);
-
-//	delete epollInfo;
-
 	start.join();
+	ASSERT_EQ(101, out);
 }
 
 
