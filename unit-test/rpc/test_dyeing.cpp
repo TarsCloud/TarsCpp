@@ -27,24 +27,16 @@
 //1.通过管理接口设置染色字段的key值
 //2.通过key值调用接口
 
-#define N 1024
-
-int getFileLine(const char *fileName)
+static int getFileLine(const char *fileName)
 {
-	ifstream infile(fileName);
-	char str[N];
-	int n=0;
-	while(!infile.eof())
-	{
-		infile.getline(str, sizeof(str));
-		string s = TC_Common::trim(str);
-		if(!s.empty())
-		{
-			n++;
-		}
-	}
-
-	return n;
+    ifstream infile(fileName);
+    string line;
+    int n = 0;
+    while (getline(infile, line))
+    {
+        if (!TC_Common::trim(line).empty()) ++n;
+    }
+    return n;
 }
 
 //未打开染色开关的场景
@@ -132,16 +124,18 @@ TEST_F(HelloTest, DyeingKey)
     string strIn="123456";
 	string strOut;
 	int ret=prx->testDyeing(strIn,strOut);
-	TC_Common::sleep(1);
-	EXPECT_EQ(ret,0);
+    EXPECT_EQ(ret, 0);
 
-	string dyeDayFile=DYEFILEPATH + "dyeing_" + TC_Common::nowdate2str() + ".log";
-	EXPECT_EQ(TC_File::isFileExist(dyeDayFile), true);
-	EXPECT_EQ(getFileLine(dyeDayFile.c_str()), 4);
-
-	string dyeDebugFile=DYEFILEPATH + "dyeing.log";
-	EXPECT_EQ(TC_File::isFileExist(dyeDebugFile), true);
-	EXPECT_EQ(getFileLine(dyeDebugFile.c_str()), 4);
+    const string day = DYEFILEPATH + "dyeing_" + TC_Common::nowdate2str() + ".log";
+    const string debug = DYEFILEPATH + "dyeing.log";
+    // Both loggers flush asynchronously. Never spin on a missing file.
+    for (int i = 0; i < 100; ++i)
+    {
+        if (getFileLine(day.c_str()) >= 4 && getFileLine(debug.c_str()) >= 4) break;
+        TC_Common::msleep(50);
+    }
+    EXPECT_EQ(4, getFileLine(day.c_str())) << day;
+    EXPECT_EQ(4, getFileLine(debug.c_str())) << debug;
 
 	stopServer(server);
     tarsMockUtil.stopFramework();

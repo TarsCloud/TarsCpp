@@ -140,12 +140,16 @@ TEST_F(UtilPortTest, testGetCommandline)
 
     string cmdStr = TC_Common::tostr(cmdLine.begin(), cmdLine.end(), " ");
     cout << cmdStr << endl;
-    ASSERT_TRUE(cmdStr.find("unit-test") != string::npos);
+    const string exe = TC_File::extractFileName(TC_File::getExePath());
+    ASSERT_FALSE(exe.empty());
+    EXPECT_NE(string::npos, cmdStr.find(exe));
 }
 
 TEST_F(UtilPortTest, testGetPidsByCmdline)
 {
-    vector<int64_t> pids = TC_Port::getPidsByCmdline("unit-test", false);
+    const string exe = TC_File::extractFileName(TC_File::getExePath());
+    ASSERT_FALSE(exe.empty());
+    vector<int64_t> pids = TC_Port::getPidsByCmdline(exe, false);
 
     cout << TC_Common::tostr(pids.begin(), pids.end(), ", ") << endl;
 
