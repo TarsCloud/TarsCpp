@@ -134,19 +134,20 @@ struct HelloHttpCallback : public HttpCallback
 			ASSERT_TRUE(rsp->getContent() == _buff);
 		}();
 
-		callback_count++;
-
 		if(cur == count-1)
 		{
 			int64_t cost = TC_Common::now2us() - start;
 			LOG_CONSOLE_DEBUG << "count:" << count << ", " << cost << " us, avg:" << 1.*cost/count << "us" << endl;
 		}
+		++callback_count;
 		return 0;
 	}
 
 	virtual int onHttpResponseException(int expCode)
 	{
-		LOG_CONSOLE_DEBUG << "onHttpResponseException expCode:" << expCode << endl;
+		// Exceptions are terminal callbacks too. Fail the test without stranding the waiter.
+		ADD_FAILURE() << "HTTP request " << cur << " failed with " << expCode;
+		++callback_count;
 		return 0;
 	}
 

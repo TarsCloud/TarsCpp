@@ -527,6 +527,10 @@ void HelloTest::checkASync(Communicator *comm, const string &adapter)
 
 	HelloPrx prx = getObj<HelloPrx>(comm, adapter);
 
+	// As in checkSync, complete connection setup before the burst. In a
+	// coroutine the handshake needs the same event loop as the sender.
+	prx->tars_ping();
+
 	//发起远程调用
 	for (int j = 0; j < _count; ++j)
 	{
