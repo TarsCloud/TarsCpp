@@ -117,7 +117,11 @@ TEST_F(HelloTest, DyeingKey)
 	string setdyeing = adminFPrx->notify("tars.setdyeing 123456 TestApp.HelloServer.HelloObj testDyeing");
 	EXPECT_TRUE(setdyeing.find("DyeingKey=123456") != string::npos);
 
-	TC_File::removeFile("./tars_dyeing", true);
+    const string day = DYEFILEPATH + "dyeing_" + TC_Common::nowdate2str() + ".log";
+    const string debug = DYEFILEPATH + "dyeing.log";
+    // Windows loggers can keep the files open across GoogleTest iterations.
+    const int dayBefore = getFileLine(day.c_str());
+    const int debugBefore = getFileLine(debug.c_str());
 
 	HelloPrx prx = getObj<HelloPrx>(server.getApplicationCommunicator().get(), "HelloAdapter");
 
@@ -126,16 +130,14 @@ TEST_F(HelloTest, DyeingKey)
 	int ret=prx->testDyeing(strIn,strOut);
     EXPECT_EQ(ret, 0);
 
-    const string day = DYEFILEPATH + "dyeing_" + TC_Common::nowdate2str() + ".log";
-    const string debug = DYEFILEPATH + "dyeing.log";
     // Both loggers flush asynchronously. Never spin on a missing file.
     for (int i = 0; i < 100; ++i)
     {
-        if (getFileLine(day.c_str()) >= 4 && getFileLine(debug.c_str()) >= 4) break;
+        if (getFileLine(day.c_str()) - dayBefore >= 4 && getFileLine(debug.c_str()) - debugBefore >= 4) break;
         TC_Common::msleep(50);
     }
-    EXPECT_EQ(4, getFileLine(day.c_str())) << day;
-    EXPECT_EQ(4, getFileLine(debug.c_str())) << debug;
+    EXPECT_EQ(4, getFileLine(day.c_str()) - dayBefore) << day;
+    EXPECT_EQ(4, getFileLine(debug.c_str()) - debugBefore) << debug;
 
 	stopServer(server);
     tarsMockUtil.stopFramework();
