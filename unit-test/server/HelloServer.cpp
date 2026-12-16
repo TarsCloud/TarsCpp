@@ -72,11 +72,11 @@ HelloServer::initialize()
 
 	addServant<HelloImp>(_serverBaseInfo.Application + "." + _serverBaseInfo.ServerName +".TransDstObj");
 
-	addServant<TranImp>(_serverBaseInfo.Application + "." + _serverBaseInfo.ServerName +".TransWupObj");
+	addServant<TranImp>(_serverBaseInfo.Application + "." + _serverBaseInfo.ServerName +".TransTupObj");
 	//设置服务的协议解析器, 对服务器端而言, 解析器的目的就是识别包长度
 	//parseStream,表示第0个字节开始,类型是uint32_t, 字节序, 这个字段表示包的长度
 	TC_NetWorkBuffer::protocol_functor func = AppProtocol::parseStream<0, uint32_t, true>;
-	addServantProtocol(_serverBaseInfo.Application + "." + _serverBaseInfo.ServerName +".TransWupObj", func);
+	addServantProtocol(_serverBaseInfo.Application + "." + _serverBaseInfo.ServerName +".TransTupObj", func);
 
 	addServant<CustomImp>(_serverBaseInfo.Application + "." + _serverBaseInfo.ServerName + ".CustomObj");
 	addServantProtocol(_serverBaseInfo.Application + "." + _serverBaseInfo.ServerName + ".CustomObj", parse);

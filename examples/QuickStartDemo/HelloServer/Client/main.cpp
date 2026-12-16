@@ -188,7 +188,7 @@ void syncTupCall(int c)
 	}
 
 	int64_t cost = TC_Common::now2us() - t;
-	cout << "syncWupCall total:" << cost << "us, avg:" << 1.*cost/c << "us" << endl;
+	cout << "syncTupCall total:" << cost << "us, avg:" << 1.*cost/c << "us" << endl;
 }
 
 
@@ -275,7 +275,7 @@ void asyncTupCall(int c)
 	}
 
 	int64_t cost = TC_Common::now2us() - t;
-	cout << "syncWupCall send:" << cost << "us, avg:" << 1.*cost/c << "us" << endl;
+	cout << "syncTupCall send:" << cost << "us, avg:" << 1.*cost/c << "us" << endl;
 }
 
 int main(int argc, char *argv[])

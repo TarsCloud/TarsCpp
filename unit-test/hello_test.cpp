@@ -358,7 +358,7 @@ void HelloTest::testReconnect(Communicator *comm, const string &adapter )
 
 }
 
-void HelloTest::checkWup()
+void HelloTest::checkTup()
 {
 	UniPacket<> req;
 
@@ -565,9 +565,9 @@ void HelloTest::checkASync(Communicator *comm, const string &adapter)
 
 }
 
-void HelloTest::checkWupTransSync(Communicator *comm)
+void HelloTest::checkTupTransSync(Communicator *comm)
 {
-	ServantPrx prx = getObj<ServantPrx>(comm, "TransWupAdapter");
+	ServantPrx prx = getObj<ServantPrx>(comm, "TransTupAdapter");
 
 	UniPacket<> req;
 

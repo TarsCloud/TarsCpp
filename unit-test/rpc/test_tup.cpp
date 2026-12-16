@@ -1,9 +1,9 @@
 ﻿
 #include "hello_test.h"
 
-TEST_F(HelloTest, wupSync)
+TEST_F(HelloTest, tupSync)
 {
 	forEach([&](){
-		checkWup();
+		checkTup();
 	});
 }

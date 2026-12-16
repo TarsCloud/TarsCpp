@@ -1,70 +1,70 @@
 ﻿
 #include "hello_test.h"
 
-TEST_F(HelloTest, wupTransGlobalCommunicator)
+TEST_F(HelloTest, tupTransGlobalCommunicator)
 {
 	shared_ptr<Communicator> c = getCommunicator();
 
 	transGlobalCommunicator([&](Communicator *comm){
-		checkWupTransSync(comm);
+		checkTupTransSync(comm);
 	}, c.get());
 }
 
-TEST_F(HelloTest, wupTransGlobalCommunicatorInCoroutine)
+TEST_F(HelloTest, tupTransGlobalCommunicatorInCoroutine)
 {
 	shared_ptr<Communicator> c = getCommunicator();
 
 	transInCoroutineGlobalCommunicator([&](Communicator *comm){
-		checkWupTransSync(comm);
+		checkTupTransSync(comm);
 	}, c.get());
 
 }
 
-TEST_F(HelloTest, wupTransServerCommunicator)
+TEST_F(HelloTest, tupTransServerCommunicator)
 {
 	transServerCommunicator([&](Communicator *comm){
-		checkWupTransSync(comm);
+		checkTupTransSync(comm);
 	});
 }
 
-TEST_F(HelloTest, rpcWupTransServerCommunicatorInCoroutine)
+TEST_F(HelloTest, rpcTupTransServerCommunicatorInCoroutine)
 {
 	transInCoroutineServerCommunicator([&](Communicator *comm){
-		checkWupTransSync(comm);
+		checkTupTransSync(comm);
 	});
 }
 
-TEST_F(HelloTest, rpcWupTransAllocCommunicator)
+TEST_F(HelloTest, rpcTupTransAllocCommunicator)
 {
 	transAllocCommunicator([&](Communicator *comm){
-		checkWupTransSync(comm);
+		checkTupTransSync(comm);
 	});
 }
 
-TEST_F(HelloTest, rpcWupTransAllocCommunicatorInCoroutine)
+TEST_F(HelloTest, rpcTupTransAllocCommunicatorInCoroutine)
 {
 	transInCoroutineAllocCommunicator([&](Communicator *comm){
-		checkWupTransSync(comm);
+		checkTupTransSync(comm);
 	});
 }
 
 
-TEST_F(HelloTest, rpcWupTransComplexCommunicator)
+TEST_F(HelloTest, rpcTupTransComplexCommunicator)
 {
 	shared_ptr<Communicator> c = getCommunicator();
 
 	transComplexCommunicator([&](Communicator *comm){
-		checkWupTransSync(comm);
+		checkTupTransSync(comm);
 	}, c.get());
 }
 
 
-TEST_F(HelloTest, rpcWupTransComplexCommunicatorInCoroutine)
+TEST_F(HelloTest, rpcTupTransComplexCommunicatorInCoroutine)
 {
 	shared_ptr<Communicator> c = getCommunicator();
 
 	transInCoroutineComplexCommunicator([&](Communicator *comm){
-		checkWupTransSync(comm);
+		checkTupTransSync(comm);
 	}, c.get());
 }
 

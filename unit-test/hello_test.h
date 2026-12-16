@@ -317,7 +317,7 @@ public:
 
 	void testReconnect(Communicator *comm, const string &adapter = "PushAdapter");
 
-	void checkWup();
+	void checkTup();
 
 	void checkSyncHttp(Communicator *comm, const string &adapter = "HttpAdapter", bool close = false);
 
@@ -339,7 +339,7 @@ public:
 
 	void checkTransASyncSync(Communicator *comm);
 
-	void checkWupTransSync(Communicator *comm);
+	void checkTupTransSync(Communicator *comm);
 
 	void checkSyncTimeout(Communicator *comm);
 
