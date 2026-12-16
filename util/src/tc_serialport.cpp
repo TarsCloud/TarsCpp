@@ -9,10 +9,12 @@
 #include <termios.h>
 #endif
 
-#if defined(_MSC_VER)
+#if TARGET_PLATFORM_WINDOWS
 #include <setupapi.h>
 #include <devguid.h>
+#if defined(_MSC_VER)
 #pragma comment(lib, "setupapi.lib")
+#endif
 #endif
 
 namespace tars

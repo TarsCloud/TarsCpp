@@ -57,7 +57,11 @@ TEST_F(UtilPortTest, testGetUPTime)
 {
     time_t t = TC_Port::getUPTime();
     cout << "testGetUPTime:" << (time(NULL)-t)/60/60/24 << "day" << endl;
-    ASSERT_TRUE(t > 0);
+    ASSERT_GT(t, 0);
+#if TARGET_PLATFORM_WINDOWS
+    const auto boot = time(nullptr) - static_cast<time_t>(GetTickCount64() / 1000);
+    EXPECT_NEAR(static_cast<double>(boot), static_cast<double>(t), 1.0);
+#endif
 }
 
 TEST_F(UtilPortTest, testGetSystemMemInfo)
@@ -109,7 +113,12 @@ TEST_F(UtilPortTest, testGetDiskInfo)
 
 TEST_F(UtilPortTest, testGetCpuLoad)
 {
-    cout << "cpu load:" << TC_Port::getCpuLoad(500) << endl;
+    const double load = TC_Port::getCpuLoad(500);
+    cout << "cpu load:" << load << endl;
+#if TARGET_PLATFORM_WINDOWS
+    // PDH may be unavailable, in which case the API must report failure.
+    EXPECT_TRUE(load == -1 || load == 0 || (std::isnormal(load) && load > 0 && load <= 100)) << load;
+#endif
 }
 
 #if TARGET_PLATFORM_WINDOWS

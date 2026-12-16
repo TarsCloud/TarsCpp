@@ -4,6 +4,7 @@
 #include "util/tc_epoller.h"
 #include <cmath>
 #include <future>
+#include <atomic>
 #include <chrono>
 #include "gtest/gtest.h"
 
@@ -130,7 +131,7 @@ struct AAA
     AAA() {  };
     ~AAA() { };
     void test() {}
-    int xxx = 100;
+    atomic<int> xxx{100};
 };
 
 void fff(const std::shared_ptr<AAA>& ppp)
@@ -203,28 +204,24 @@ TEST_F(UtilTimerTest, testTimerRepeatMem)
 
     int xxx = pa->xxx;
 
-    auto func = [pa] {
+    promise<int64_t> registration;
+    auto id = registration.get_future();
+    promise<void> reached;
+    auto done = reached.get_future();
+    registration.set_value(timer.postRepeated(50, false, [pa, xxx, &reached, &timer, &id] {
         fff(pa);
-    };
-    int64_t taskId = timer.postRepeated(50, false, func);
+        if (pa->xxx - xxx == 20) {
+            timer.erase(id.get());
+            reached.set_value();
+        }
+    }));
 
-    TC_Common::msleep(1020);
-
-    //注意timer有精度的问题, 精度只能到5ms, 所以这里有一定的误差!
-	int diff = pa->xxx - xxx;
-	cout << diff << endl;
-	ASSERT_TRUE(diff >= 19);
-	ASSERT_TRUE(diff <= 20);
-
-	timer.erase(taskId);
-
+    const auto status = done.wait_for(chrono::seconds(3));
     TC_Common::msleep(1000);
-
-	diff = pa->xxx - xxx;
-	ASSERT_TRUE(diff >= 19);
-	ASSERT_TRUE(diff <= 20);
-
-	timer.stopTimer();
+    timer.stopTimer();
+    ASSERT_EQ(future_status::ready, status);
+    EXPECT_EQ(20, pa->xxx - xxx);
+    EXPECT_EQ(1, pa.use_count());
 }
 
 TEST_F(UtilTimerTest, testRepeatUseCount)

@@ -17,7 +17,7 @@
 #include "util/tc_epoll_server.h"
 #include "util/tc_coroutine.h"
 #if TARGET_PLATFORM_WINDOWS
-#include <WS2tcpip.h>
+#include <ws2tcpip.h>
 #else
 #include <arpa/inet.h>
 #include <net/if_arp.h>
