@@ -29,13 +29,11 @@ public:
 
 TEST_F(UtilPortTest, testExec)
 {
-	string err;
-   	string result = TC_Port::exec("ls '*.txt'", err);
-   	cout << result << endl;
-
-    string out = TC_Port::exec(("file " + TC_File::getExePath()).c_str());
-
-    cout << out << endl;
+    string err;
+    const string result = TC_Port::exec("echo tars-exec", err);
+    EXPECT_TRUE(err.empty()) << err;
+    EXPECT_EQ("tars-exec", TC_Common::trim(result));
+    EXPECT_EQ("tars-output", TC_Common::trim(TC_Port::exec("echo tars-output")));
 }
 
 TEST_F(UtilPortTest, testGetPidMemUsed)

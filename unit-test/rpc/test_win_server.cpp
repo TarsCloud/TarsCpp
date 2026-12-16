@@ -206,7 +206,10 @@ TEST_F(HelloTest, winServerFdLeak)
 		//linux下才有效
 		LOG_CONSOLE_DEBUG << "old fd count:" << ofdCount << ", new fd count:" << nfdCount << endl;
 
-		// ASSERT_TRUE(ofdCount == nfdCount);
+#if TARGET_PLATFORM_LINUX
+        EXPECT_GT(ofdCount, 0);
+        EXPECT_EQ(ofdCount, nfdCount) << "server mode " << i;
+#endif
 	}
 }
 

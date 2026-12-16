@@ -275,6 +275,12 @@ public:
 	{
 #if TARGET_PLATFORM_WINDOWS
         return 0;
+#elif TARGET_PLATFORM_LINUX
+        // Count the test process, not the shell started by popen. Exclude
+        // the directory descriptor opened by scandir itself.
+        vector<string> files;
+        const auto count = TC_File::scanDir("/proc/self/fd", files);
+        return count ? static_cast<int>(count - 1) : -1;
 #else
         // 使用 shell 命令 "lsof" 获取已使用的文件句柄数量
         FILE* file = popen("lsof -p $$ | wc -l", "r");
