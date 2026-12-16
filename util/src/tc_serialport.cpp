@@ -472,7 +472,15 @@ void TC_SerialPort::initialize()
 	struct termios serialSettings;
     bzero(&serialSettings, sizeof(serialSettings));
 
-	int ret = tcgetattr(_serialFd, &serialSettings);
+    if (tcgetattr(_serialFd, &serialSettings) != 0)
+    {
+        const string error = TC_Exception::getSystemError();
+        close();
+        throw TC_SerialPortException("Failed to read serial settings: " + _options.portName + ", error:" + error);
+    }
+    // Binary frames must not be line buffered, echoed or translated (CR -> LF).
+    cfmakeraw(&serialSettings);
+    serialSettings.c_iflag &= ~IXOFF;
 
 	cfsetispeed(&serialSettings, _options.baudRate);
 	cfsetospeed(&serialSettings, _options.baudRate);
@@ -540,7 +548,7 @@ void TC_SerialPort::initialize()
 	serialSettings.c_cc[VTIME] = 0;	
 	serialSettings.c_cc[VMIN] = 0;	
 
-	ret = tcsetattr(_serialFd, TCSANOW, &serialSettings);
+	int ret = tcsetattr(_serialFd, TCSANOW, &serialSettings);
 	if (ret != 0)
 	{
 		close();	
