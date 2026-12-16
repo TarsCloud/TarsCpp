@@ -22,8 +22,7 @@ Tars整体介绍文档请阅读: https://tarscloud.gitbook.io/
 ------|--------
 linux内核版本:      |	2.6.18及以上版本
 gcc版本:          	|   4.1.2及以上版本、glibc-devel
-bison工具版本:      |	2.5及以上版本
-flex工具版本:       |	2.5及以上版本
+tarsc | 使用 tarsc.lock 锁定的宿主机编译器，见 [安装指南](tools/tarsc.zh.md)
 cmake版本：       	|   3.2及以上版本
 MySQL C API | 26.10.0.1（Innovation）
 

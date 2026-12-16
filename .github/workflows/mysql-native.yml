@@ -52,9 +52,7 @@ jobs:
           python -m pip install cmake==3.31.6
           if [[ $RUNNER_OS == Linux ]]; then
             sudo apt-get update
-            sudo apt-get install -y bison flex libncurses-dev
-          elif [[ $RUNNER_OS == macOS ]]; then
-            brew install bison flex
+            sudo apt-get install -y libncurses-dev
           fi
       - uses: shogo82148/actions-setup-perl@v1
         if: steps.select.outputs.build && runner.os == 'Windows'

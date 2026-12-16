@@ -14,7 +14,7 @@ jobs:
     steps:
     - uses: actions/checkout@v6
     - name: install
-      run: sudo apt-get install -y bison flex psmisc libncurses-dev zlib1g-dev python3-venv
+      run: sudo apt-get install -y psmisc libncurses-dev zlib1g-dev python3-venv
     - name: git
       run: git submodule update --init --recursive
     # The bundled MySQL connector uses policies removed in CMake 4.
@@ -28,7 +28,7 @@ jobs:
         TARSC_MIRROR: ${{ vars.TARSC_MIRROR }}
       run: 'sh scripts/install-tarsc.sh'
     - name: configure
-      run: cmake -S . -B build -DTARS_MYSQL=ON -DTARS_SSL=ON -DTARS_HTTP2=ON -DTARS_PROTOBUF=ON
+      run: cmake -S . -B build -DCMAKE_DISABLE_FIND_PACKAGE_BISON=ON -DCMAKE_DISABLE_FIND_PACKAGE_FLEX=ON -DTARS_MYSQL=ON -DTARS_SSL=ON -DTARS_HTTP2=ON -DTARS_PROTOBUF=ON
     - name: make
       shell: bash
       run: |

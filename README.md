@@ -22,8 +22,7 @@ Software |version requirements
 ------|--------
 linux kernel:   |	2.6.18 and above
 gcc:          	|   4.1.2 and above glibc-devel
-bison tool:     |	2.5 and above
-flex tool:      |	2.5 and above
+tarsc | Host compiler pinned by tarsc.lock, see [setup](tools/tarsc.md)
 cmake:       	|   3.2 and above
 MySQL C API | 26.10.0.1 (Innovation)
 
