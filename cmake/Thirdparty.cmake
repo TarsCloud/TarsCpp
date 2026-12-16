@@ -148,7 +148,7 @@ if (TARS_PROTOBUF)
 
     endif ()
 
-    INSTALL(DIRECTORY ${CMAKE_BINARY_DIR}/src/protobuf/ DESTINATION thirdparty)
+    INSTALL(DIRECTORY ${CMAKE_BINARY_DIR}/src/protobuf/ DESTINATION thirdparty USE_SOURCE_PERMISSIONS)
 
     add_dependencies(thirdparty ADD_${LIB_PROTOBUF})
 
