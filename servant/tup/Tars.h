@@ -1018,7 +1018,7 @@ class TarsInputStream : public ReaderT
 				n = 0;
 				break;
 			case TarsHeadeChar:
-				TarsReadTypeBuf(*this, n, Char);
+				TarsReadTypeBuf(*this, n, int8_t);
 				break;
 			case TarsHeadeShort:
 				TarsReadTypeBuf(*this, n, Short);
@@ -1281,7 +1281,7 @@ public:
 					n = 0;
 					break;
 				case TarsHeadeChar:
-					TarsReadTypeBuf(*this, n, Char);
+					TarsReadTypeBuf(*this, n, int8_t);
 					break;
 				case TarsHeadeShort:
 					TarsReadTypeBuf(*this, n, Short);
@@ -1347,7 +1347,7 @@ public:
 					n = 0;
 					break;
 				case TarsHeadeChar:
-					TarsReadTypeBuf(*this, n, Char);
+					TarsReadTypeBuf(*this, n, int8_t);
 					break;
 				case TarsHeadeShort:
 					TarsReadTypeBuf(*this, n, Short);

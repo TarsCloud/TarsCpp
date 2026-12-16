@@ -14,6 +14,27 @@ using namespace tars;
 using Buffer = TC_NetWorkBuffer;
 using Parse = Buffer::PACKET_TYPE (*)(Buffer&, ResponsePacket&);
 
+TEST(CompactInteger, SignExtendsWireBytes)
+{
+	// The wire byte is signed even when the host defaults to unsigned char.
+	for (int value = -128; value <= 127; ++value)
+	{
+		const char byte = static_cast<char>(value);
+		const char data[] = {0, byte, 0x10, byte, 0x20, byte};
+		TarsInputStream<BufferReader> in;
+		in.setBuffer(data, sizeof(data));
+		Short s = 0;
+		Int32 i = 0;
+		Int64 l = 0;
+		in.read(s, 0);
+		in.read(i, 1);
+		in.read(l, 2);
+		EXPECT_EQ(value, s);
+		EXPECT_EQ(value, i);
+		EXPECT_EQ(value, l);
+	}
+}
+
 template<class Packet>
 std::string encodeFrame(const Packet& packet)
 {
