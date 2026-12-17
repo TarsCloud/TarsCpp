@@ -15,6 +15,8 @@
  */
 
 #include "servant/ServantProxy.h"
+#include <cstdint>
+#include <mutex>
 #include "util/tc_thread_storage.h"
 #include "servant/ServantHandle.h"
 #include "servant/StatReport.h"
@@ -340,16 +342,31 @@ const map<std::string, std::string> & ServantProxyCallback::getResponseContext()
 	return pCbtd->getResponseContext();
 }
 
+// Concurrent calls may share a callback. Stripe locks to preserve its public ABI.
+static std::mutex &callbackStateMutex(const ServantProxyCallback *callback)
+{
+    static std::mutex locks[64];
+    return locks[(reinterpret_cast<std::uintptr_t>(callback) >> 4) % 64];
+}
+
 void ServantProxyCallback::setServantPrx(const ServantPrx &prx)
 {
-    _servantPrx = prx;
+    ServantPrx next = prx;
+    auto moduleName = std::make_shared<string>(prx->_communicator->getProperty("modulename"));
 
-    _moduleName = std::make_shared<string>(_servantPrx->_communicator->getProperty("modulename"));
+    // Release the previous proxy outside the lock.
+    std::lock_guard<std::mutex> lock(callbackStateMutex(this));
+    _servantPrx.swap(next);
+    _moduleName.swap(moduleName);
 }
 
 string ServantProxyCallback::getModuleName()
 {
-    auto moduleName = _moduleName;
+    shared_ptr<string> moduleName;
+    {
+        std::lock_guard<std::mutex> lock(callbackStateMutex(this));
+        moduleName = _moduleName;
+    }
 
     if(!moduleName)
     {
