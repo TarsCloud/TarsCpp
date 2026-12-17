@@ -91,25 +91,7 @@ void TC_EpollServer::DataBuffer::insertRecvQueue(const shared_ptr<RecvContext> &
         getDataQueue(recv->uid())->push_back(recv);
     }
 
-    if(_schedulers[0] != NULL)
-    {
-        if(_epollServer->getOpenCoroutine() == TC_EpollServer::NET_THREAD_MERGE_HANDLES_THREAD || _epollServer->getOpenCoroutine() == TC_EpollServer::NET_THREAD_MERGE_HANDLES_CO)
-        {
-            _schedulers[index(recv->threadIndex())]->notify();
-        }
-        else
-        {
-            //存在调度器, 处于协程中
-            if (isQueueMode())
-            {
-                _schedulers[index(recv->uid())]->notify();
-            }
-            else
-            {
-                _schedulers[index(rand())]->notify();
-            }
-        }
-    }
+    notifyScheduler(recv->uid());
 }
 
 void TC_EpollServer::DataBuffer::insertRecvQueue(const deque<shared_ptr<RecvContext>> &recv)
@@ -132,21 +114,23 @@ void TC_EpollServer::DataBuffer::insertRecvQueue(const deque<shared_ptr<RecvCont
         getDataQueue(recv.back()->uid())->push_back(recv);
     }
 
-    if (_schedulers[0] != NULL)
+    notifyScheduler(recv.back()->uid());
+}
+
+void TC_EpollServer::DataBuffer::notifyScheduler(uint32_t uid)
+{
+    // Only the separate coroutine handlers register schedulers. UDP packets
+    // can arrive before every handler has started, or while one is exiting.
+    if (_epollServer->getOpenCoroutine() != TC_EpollServer::NET_THREAD_QUEUE_HANDLES_CO)
     {
-        if(_epollServer->getOpenCoroutine() == TC_EpollServer::NET_THREAD_MERGE_HANDLES_THREAD || _epollServer->getOpenCoroutine() == TC_EpollServer::NET_THREAD_MERGE_HANDLES_CO)
-        {
-            _schedulers[index(recv.back()->threadIndex())]->notify();
-        }
-        else
-        {
-            //存在调度器, 处于协程中
-            if (isQueueMode()) {
-                _schedulers[index(recv.back()->uid())]->notify();
-            } else {
-                _schedulers[index(rand())]->notify();
-            }
-        }
+        return;
+    }
+
+    const size_t target = index(isQueueMode() ? uid : rand());
+    auto scheduler = std::atomic_load(&_schedulers[target]);
+    if (scheduler)
+    {
+        scheduler->notify();
     }
 }
 
@@ -185,7 +169,7 @@ void TC_EpollServer::DataBuffer::registerScheduler(uint32_t handleIndex, const s
 
     // LOG_CONSOLE_DEBUG << handleIndex << ", " << _schedulers.size() << endl;
 
-    _schedulers[handleIndex] = scheduler;
+    std::atomic_store(&_schedulers[handleIndex], scheduler);
 }
 
 void TC_EpollServer::DataBuffer::unregisterScheduler(uint32_t handleIndex)
@@ -193,7 +177,7 @@ void TC_EpollServer::DataBuffer::unregisterScheduler(uint32_t handleIndex)
     // LOG_CONSOLE_DEBUG << handleIndex << ", " << _schedulers.size() << endl;
     assert(handleIndex < _schedulers.size());
 
-    _schedulers[handleIndex] = NULL;
+    std::atomic_store(&_schedulers[handleIndex], shared_ptr<TC_CoroutineScheduler>());
 }
 
 const shared_ptr<TC_CoroutineScheduler> &TC_EpollServer::DataBuffer::getScheduler(uint32_t handleIndex)
@@ -576,7 +560,7 @@ bool TC_EpollServer::Handle::allFilterIsEmpty()
 
 void TC_EpollServer::Handle::notifyFilter()
 {
-    shared_ptr<TC_CoroutineScheduler> scheduler = _dataBuffer->getScheduler(this->_handleIndex);
+    shared_ptr<TC_CoroutineScheduler> scheduler = std::atomic_load(&_dataBuffer->getScheduler(this->_handleIndex));
 
     if (scheduler)
     {
