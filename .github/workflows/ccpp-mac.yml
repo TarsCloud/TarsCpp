@@ -4,6 +4,7 @@ on:
   push:
     branches:
     - master
+    - codex/tarsc-v1
     - "codex/release-*"
 
 jobs:
