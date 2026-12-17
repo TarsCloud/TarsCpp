@@ -410,7 +410,6 @@ int TC_TCPClient::checkSocket()
 			_socket.createSocket(SOCK_STREAM, _isIPv6 ? AF_INET6 : AF_INET);
 			_socket.setblock(false);
 			_socket.setNoCloseWait();
-			_epoller->add(_socket.getfd(), 0, EPOLLOUT | EPOLLIN);
 
 			int iRet = _socket.connectNoThrow(_ip, _port);
 #endif
@@ -419,6 +418,10 @@ int TC_TCPClient::checkSocket()
 				TC_ClientSocket::close();
 				return EM_CONNECT;
 			}
+#if TARGET_PLATFORM_WINDOWS
+			// Start polling after connect so AFD sees an immediate refusal.
+			_epoller->add(_socket.getfd(), 0, EPOLLOUT | EPOLLIN);
+#endif
 			int iRetCode = _epoller->wait(_timeout);
 
 			if (iRetCode < 0)

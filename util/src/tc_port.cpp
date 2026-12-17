@@ -1148,18 +1148,23 @@ int64_t TC_Port::getPidMemUsed(int64_t pid, const char unit)
 
     return memUsed;
 #elif TARGET_PLATFORM_WINDOWS
-    HANDLE processHandle = OpenProcess(PROCESS_QUERY_INFORMATION | PROCESS_VM_READ, FALSE, pid);
-    if (processHandle == NULL) {
+    // Wine on macOS only reports the current working set via the pseudo-handle.
+    const bool current = pid == GetCurrentProcessId();
+    HANDLE processHandle = current ? GetCurrentProcess()
+                                   : OpenProcess(PROCESS_QUERY_INFORMATION | PROCESS_VM_READ, FALSE, pid);
+    if (!processHandle) {
         return -1;
     }
 
-    PROCESS_MEMORY_COUNTERS pmc;
-    if (!GetProcessMemoryInfo(processHandle, &pmc, sizeof(pmc))) {
+    PROCESS_MEMORY_COUNTERS pmc = {};
+    const BOOL ok = GetProcessMemoryInfo(processHandle, &pmc, sizeof(pmc));
+    if (!current) {
         CloseHandle(processHandle);
+    }
+    if (!ok) {
         return -1;
     }
 
-    CloseHandle(processHandle);
     int64_t memUsed = pmc.WorkingSetSize;
 
     // Apply unit conversion if necessary

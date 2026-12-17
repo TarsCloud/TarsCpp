@@ -385,7 +385,14 @@ void TC_Transceiver::connect()
 
 		_epollInfo = _epoller->createEpollInfo(_fd);
 
+#if TARGET_PLATFORM_WINDOWS
+		const int64_t now = TNOWMS;
+		const int64_t deadline = now + _connTimeout;
+		_connTimerId = _epoller->postAtTime(std::min<int64_t>(now + 10, deadline),
+			std::bind(&TC_Transceiver::checkConnectError, this, deadline, 10));
+#else
 		_connTimerId = _epoller->postDelayed(_connTimeout, std::bind(&TC_Transceiver::checkConnectTimeout, this));
+#endif
 
 		_proxyInfo = _createSocketCallback(this);
 		if (_proxyInfo)
@@ -424,6 +431,35 @@ void TC_Transceiver::connect()
 				_socketOpts[i].optlen);
 	}
 }
+
+#if TARGET_PLATFORM_WINDOWS
+// Wine can miss an AFD notification when connect fails immediately. Check
+// SO_ERROR asynchronously so the caller can queue its request before retrying.
+// Back off for slow connections and preserve the original timeout deadline.
+void TC_Transceiver::checkConnectError(int64_t deadline, int delay)
+{
+	if (isConnecting())
+	{
+		int error = 0;
+		int len = sizeof(error);
+		if (::getsockopt(_fd, SOL_SOCKET, SO_ERROR, reinterpret_cast<char*>(&error), &len) == 0 && error)
+		{
+			tcpClose(false, CR_Connect, TC_Exception::parseError(error));
+			return;
+		}
+	}
+
+	const int64_t now = TNOWMS;
+	if (now >= deadline)
+	{
+		checkConnectTimeout();
+		return;
+	}
+	delay = std::min<int>(delay * 2, 500);
+	_connTimerId = _epoller->postAtTime(std::min<int64_t>(now + delay, deadline),
+		std::bind(&TC_Transceiver::checkConnectError, this, deadline, delay));
+}
+#endif
 
 void TC_Transceiver::checkConnectTimeout()
 {
