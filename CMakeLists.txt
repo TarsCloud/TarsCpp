@@ -33,10 +33,6 @@ message("TARS_VERSION:              ${TARS_VERSION}")
 # message("ENABLE_MT:                 ${ENABLE_MT}")
 # endif(WIN32)
 
-set(CLEAR_INCLUDE "clear-install.cmake")
-FILE(WRITE ${CLEAR_INCLUDE} "EXECUTE_PROCESS(COMMAND ${CMAKE_COMMAND} -E remove_directory ${CMAKE_INSTALL_PREFIX}/include)\n")
-install(SCRIPT ${CLEAR_INCLUDE})
-
 #-------------------------------------------------------------------
 
 include_directories(${PROJECT_SOURCE_DIR}/util/include)

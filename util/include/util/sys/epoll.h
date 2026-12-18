@@ -2,8 +2,8 @@
 #ifndef EPOLL_H_
 #define EPOLL_H_
 
-#include <WinSock2.h>
-#include <Windows.h>
+#include <winsock2.h>
+#include <windows.h>
 #include <stdint.h>
 
 #define EPOLLIN 0x001

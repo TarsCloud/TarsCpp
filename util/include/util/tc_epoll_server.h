@@ -456,6 +456,8 @@ public:
 
     protected:
 
+        void notifyScheduler(uint32_t uid);
+
         inline size_t index(size_t handleIndex) { return handleIndex % _threadDataQueue.size(); }
 
         const shared_ptr<DataQueue> &getDataQueue(size_t handleIndex);

@@ -1,3 +1,8 @@
+# v3.0.25 (2026-12-18)
+
+- Use signed tarsc v1.1.2 for tars2cpp and tars2case. Remove the tarsparse, Bison and Flex build dependencies. Fix signed integer decoding on ARM64, Windows socket shutdown and concurrent RPC callbacks.
+- tars2cpp 和 tars2case 使用签名版 tarsc v1.1.2，构建不再依赖 tarsparse、Bison 和 Flex。修复 ARM64 有符号整数解码、Windows 套接字退出及 RPC 并发回调问题。
+
 # v3.0.24 20261215
 ## en
 
@@ -14,7 +19,7 @@
 ### Fixed
 - Fix consistent-hash lookup at the largest hash value and retain GCC 4.8 compatibility for snapshot access.
 - Fix Linux clock synchronization and edge-triggered event draining.
-- Report RPC connection errors promptly and avoid request ID collisions in concurrent WUP forwarding.
+- Report RPC connection errors promptly and avoid request ID collisions in concurrent TUP forwarding.
 - Fix JSON number conversions, including subnormal values and underflow on macOS, and double-field decoding.
 - Build protoc before generating gRPC example sources during parallel builds.
 
@@ -33,7 +38,7 @@
 ### 修复
 - 修复一致性哈希查找最大哈希值时的越界问题，快照访问兼容 GCC 4.8。
 - 修复 Linux 时钟同步竞争和边缘触发事件未完全排空的问题。
-- RPC 连接出错时及时返回，避免 WUP 并发转发时请求编号冲突。
+- RPC 连接出错时及时返回，避免 TUP 并发转发时请求编号冲突。
 - 修复 JSON 数值转换及 double 字段解码问题，正确处理 macOS 上的非规格化数和浮点下溢。
 - 修复并行构建 gRPC 示例时 protoc 尚未就绪的问题。
 

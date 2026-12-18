@@ -28,6 +28,8 @@ namespace tars
 #if TARGET_PLATFORM_WINDOWS
 #include <windows.h>
 
+static constexpr UINT GBK_CODE_PAGE = 936;
+
 void TC_Encoder::gbk2utf8(const string &sIn, vector<string> &vtStr,int mode)
 {
     string sOut;
@@ -58,9 +60,9 @@ void TC_Encoder::gbk2utf8(const string &sIn, vector<string> &vtStr,int mode)
 std::string TC_Encoder::gbk2utf8(const std::string &strGbk,int mode)
 {
     string outUtf8 = "";
-    int n = MultiByteToWideChar(CP_ACP, 0, strGbk.c_str(), -1, NULL, 0);
+    int n = MultiByteToWideChar(GBK_CODE_PAGE, 0, strGbk.c_str(), -1, NULL, 0);
     WCHAR *str1 = new WCHAR[n];
-    MultiByteToWideChar(CP_ACP, 0, strGbk.c_str(), -1,str1, n);
+    MultiByteToWideChar(GBK_CODE_PAGE, 0, strGbk.c_str(), -1,str1, n);
     n = WideCharToMultiByte(CP_UTF8, 0, str1, -1, NULL, 0, NULL, NULL);
     char *str2 = new char[n];
     WideCharToMultiByte(CP_UTF8, 0, str1, -1, str2, n, NULL, NULL);
@@ -78,9 +80,9 @@ std::string TC_Encoder::utf82gbk(const std::string &strUtf8,int mode)
     int n = MultiByteToWideChar(CP_UTF8, 0, strUtf8.c_str(), -1, NULL, 0);
     WCHAR *str1 = new WCHAR[n];
     MultiByteToWideChar(CP_UTF8, 0, strUtf8.c_str(), -1, str1, n);
-    n = WideCharToMultiByte(CP_ACP, 0, str1, -1, NULL, 0, NULL, NULL);
+    n = WideCharToMultiByte(GBK_CODE_PAGE, 0, str1, -1, NULL, 0, NULL, NULL);
     char *str2 = new char[n];
-    WideCharToMultiByte(CP_ACP, 0, str1, -1, str2, n, NULL, NULL);
+    WideCharToMultiByte(GBK_CODE_PAGE, 0, str1, -1, str2, n, NULL, NULL);
     outGBK = str2;
     delete[] str1;
     str1 = NULL;

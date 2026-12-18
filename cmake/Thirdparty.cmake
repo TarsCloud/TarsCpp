@@ -148,7 +148,7 @@ if (TARS_PROTOBUF)
 
     endif ()
 
-    INSTALL(DIRECTORY ${CMAKE_BINARY_DIR}/src/protobuf/ DESTINATION thirdparty)
+    INSTALL(DIRECTORY ${CMAKE_BINARY_DIR}/src/protobuf/ DESTINATION thirdparty USE_SOURCE_PERMISSIONS)
 
     add_dependencies(thirdparty ADD_${LIB_PROTOBUF})
 
@@ -190,7 +190,7 @@ if (TARS_SSL)
                 CONFIGURE_COMMAND ./config --prefix=${CMAKE_BINARY_DIR}/src/openssl --openssldir=ssl 
                 SOURCE_DIR ${CMAKE_BINARY_DIR}/src/openssl-lib
                 BUILD_IN_SOURCE 1
-                BUILD_COMMAND make
+                BUILD_COMMAND make -j4
                 INSTALL_COMMAND make install_sw  -j4
                 URL_MD5 ac0d4387f3ba0ad741b0580dd45f6ff3
                 )

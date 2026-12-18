@@ -1,5 +1,6 @@
 #include "util/tc_json.h"
 #include "gtest/gtest.h"
+#include <memory>
 #include <thread>
 #include <type_traits>
 
@@ -78,21 +79,49 @@ TEST(JsonOwnership, releaseAfterProducerExit)
 struct LateRelease
 {
     JsonValuePtr node;
+    bool *released = nullptr;
     ~LateRelease()
     {
         // This destructor runs after the cache initialized by the test.
         node = TC_Json::getValue("[false]");
-        EXPECT_EQ("[false]", TC_Json::writeValue(node));
+        if (released) *released = TC_Json::writeValue(node) == "[false]";
     }
 };
 
+#if defined(__MINGW32__)
+// MinGW can free emulated TLS before invoking C++ thread-local destructors.
+// Keep the node alive until Windows invokes its thread-exit callback.
+void NTAPI releaseJsonOnExit(void *value)
+{
+    delete static_cast<LateRelease *>(value);
+}
+#endif
+
 TEST(JsonOwnership, threadTeardown)
 {
-    std::thread worker([] {
+    bool released = false;
+#if defined(__MINGW32__)
+    const DWORD slot = FlsAlloc(releaseJsonOnExit);
+    ASSERT_NE(FLS_OUT_OF_INDEXES, slot);
+    std::thread worker([&] {
+        std::unique_ptr<LateRelease> late(new LateRelease);
+        late->released = &released;
+        late->node = TC_Json::getValue("[1,2,3]");
+        ASSERT_TRUE(FlsSetValue(slot, late.get()));
+        late.release();
+    });
+    worker.join();
+    EXPECT_TRUE(released);
+    EXPECT_TRUE(FlsFree(slot));
+#else
+    std::thread worker([&] {
         static thread_local LateRelease late;
+        late.released = &released;
         late.node = TC_Json::getValue("[1,2,3]");
     });
     worker.join();
+    EXPECT_TRUE(released);
+#endif
 }
 
 TEST(JsonOwnership, reuseAfterFailureAndEviction)

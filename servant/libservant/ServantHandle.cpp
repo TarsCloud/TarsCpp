@@ -15,6 +15,7 @@
  */
 
 #include "util/tc_thread_pool.h"
+#include "util/tc_thread_storage.h"
 #include "util/tc_timeprovider.h"
 #include "servant/ServantHandle.h"
 #include "servant/Application.h"
@@ -624,7 +625,7 @@ void ServantHandle::handleTarsProtocol(const CurrentPtr &current)
         }
     };
 
-    thread_local std::vector<ResponsePacket> tl_responsePool;
+    auto &tl_responsePool = detail::threadValue<std::vector<ResponsePacket>>();
     PooledResponseGuard responseGuard(tl_responsePool);
     ResponsePacket& response = responseGuard.packet;
 

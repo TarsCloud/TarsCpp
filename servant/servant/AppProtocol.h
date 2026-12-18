@@ -281,7 +281,7 @@ public:
     }
 
     /**
-     * wup响应包(wup的响应会放在ResponsePacket的buffer中)
+     * tup响应包(tup的响应会放在ResponsePacket的buffer中)
      * @param request
      * @param buff
      */
@@ -293,7 +293,7 @@ public:
     static TC_NetWorkBuffer::PACKET_TYPE tupResponseLen(TC_NetWorkBuffer &in, ResponsePacket& rsp, uint32_t iMinLength, uint32_t iMaxLength);
 
 	/**
-	* wup响应包(wup的响应会放在ResponsePacket的buffer中)
+	* tup响应包(tup的响应会放在ResponsePacket的buffer中)
 	* @param request
 	* @param buff
 	*/

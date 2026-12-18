@@ -1,5 +1,6 @@
 ﻿
 #include "hello_test.h"
+#include <future>
 #include "servant/AdapterProxy.h"
 #include "servant/CommunicatorEpoll.h"
 #include "servant/ObjectProxy.h"
@@ -259,6 +260,31 @@ TEST_F(HelloTest, rpcFailsFastWhenConnectionRefusedAsync)
     EXPECT_LT(TNOWMS - begin, 2000);
 }
 
+static int64_t dispatchConcurrently(int requestCount, const std::function<void()> &send)
+{
+    // Start the timeout at dispatch. Creating native threads is not RPC latency.
+    std::promise<void> start;
+    auto ready = start.get_future().share();
+    vector<std::thread> workers;
+    workers.reserve(requestCount);
+    for (int i = 0; i < requestCount; ++i)
+    {
+        workers.emplace_back([&send, ready]() {
+            ready.wait();
+            send();
+        });
+    }
+
+    const int64_t begin = TNOWMS;
+    start.set_value();
+    for (auto &worker : workers)
+    {
+        worker.join();
+    }
+
+    return begin;
+}
+
 TEST_F(HelloTest, rpcFailsFastWhenConnectionRefusedConcurrently)
 {
     auto comm = getCommunicator();
@@ -272,20 +298,9 @@ TEST_F(HelloTest, rpcFailsFastWhenConnectionRefusedConcurrently)
     HelloPrxCallbackPtr callback(new RpcResultCallback(
         callbackCount, callbackRet, unexpectedCount, TARSPROXYCONNECTERR));
 
-    const int64_t begin = TNOWMS;
-    vector<std::thread> workers;
-    workers.reserve(requestCount);
-    for (int i = 0; i < requestCount; ++i)
-    {
-        workers.emplace_back([&prx, &callback]() {
-            prx->async_testTimeout(callback, 1);
-        });
-    }
-
-    for (auto &worker : workers)
-    {
-        worker.join();
-    }
+    const int64_t begin = dispatchConcurrently(requestCount, [&] {
+        prx->async_testTimeout(callback, 1);
+    });
 
     while (callbackCount.load() < requestCount && TNOWMS - begin < 2000)
     {
@@ -316,20 +331,9 @@ TEST_F(HelloTest, rpcUsesHealthyEndpointWhenOtherEndpointRefused)
         callbackCount, callbackRet, unexpectedCount, TARSSERVERSUCCESS));
     const string request = _buffer;
 
-    const int64_t begin = TNOWMS;
-    vector<std::thread> workers;
-    workers.reserve(requestCount);
-    for (int i = 0; i < requestCount; ++i)
-    {
-        workers.emplace_back([&prx, &callback, &request]() {
-            prx->async_testHello(callback, 0, request);
-        });
-    }
-
-    for (auto &worker : workers)
-    {
-        worker.join();
-    }
+    const int64_t begin = dispatchConcurrently(requestCount, [&] {
+        prx->async_testHello(callback, 0, request);
+    });
 
     while (callbackCount.load() < requestCount && TNOWMS - begin < 3000)
     {

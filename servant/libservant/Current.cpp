@@ -15,6 +15,7 @@
  */
 
 #include "servant/Current.h"
+#include "util/tc_thread_storage.h"
 #include "servant/ServantHandle.h"
 #include "servant/BaseF.h"
 #include "servant/Application.h"
@@ -48,8 +49,7 @@ struct CurrentPool
 
     static CurrentPool& instance()
     {
-        thread_local CurrentPool tl_pool;
-        return tl_pool;
+        return detail::threadValue<CurrentPool>();
     }
 };
 } // namespace
@@ -380,7 +380,7 @@ void encodeResponse(TC_EpollServer::SendContext& send, Packet& packet, bool useS
 
     if (packet.sBuffer.size() <= 200)
     {
-        thread_local TarsOutputStream<BufferWriter> tl_out;
+        auto &tl_out = detail::threadValue<TarsOutputStream<BufferWriter>, Packet>();
         tl_out.reset();
         UInt32 length = 0;
         tl_out.writeBuf(reinterpret_cast<const char*>(&length), sizeof(length));

@@ -20,7 +20,7 @@
 #include "servant/EndpointF.h"
 
 #if TARGET_PLATFORM_WINDOWS
-#include <WS2tcpip.h>
+#include <ws2tcpip.h>
 #endif
 
 using namespace std;

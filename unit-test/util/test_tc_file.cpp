@@ -209,36 +209,36 @@ TEST_F(UtilFileTest, scanDir_ignoreHide_false)
 
 TEST_F(UtilFileTest, scanDir_maxSize)
 {
-	vector<string> files;
+    const string dir = "test_scanDir_maxSize";
+    TC_File::removeFile(dir, true);
+    ASSERT_TRUE(TC_File::makeDir(dir));
+    for (int i = 0; i < 12; ++i)
+        TC_File::save2file(dir + FILE_SEP + std::to_string(i), "content");
 
-	size_t count = TC_File::scanDir(".", files, NULL, 5, true);
-	ASSERT_TRUE(count == 5);
-	ASSERT_TRUE(files.size() == 5);
-
-	count = TC_File::scanDir(".", files, NULL, 10, true);
-	ASSERT_TRUE(count == 10);
-	ASSERT_TRUE(files.size() == 10);
+    vector<string> files;
+    for (size_t limit : {5u, 10u})
+    {
+        EXPECT_EQ(limit, TC_File::scanDir(dir, files, nullptr, limit, true));
+        EXPECT_EQ(limit, files.size());
+    }
+    TC_File::removeFile(dir, true);
 }
 
 TEST_F(UtilFileTest, scanDir_callback)
 {
-	vector<string> files;
+    const string dir = "test_scanDir_callback";
+    TC_File::removeFile(dir, true);
+    ASSERT_TRUE(TC_File::makeDir(dir));
+    ASSERT_TRUE(TC_File::makeDir(dir + FILE_SEP + "child"));
+    TC_File::save2file(dir + FILE_SEP + "normal.txt", "content");
 
-	auto selectOnlyDirs = [](const struct dirent* ent) -> int {
-		return ent->d_type == 4;
-	};
-
-	size_t count = TC_File::scanDir(".", files, selectOnlyDirs, 0, true);
-
-	ASSERT_TRUE(count > 0);
-	ASSERT_TRUE(count == files.size());
-
-	for (size_t i = 0; i < files.size(); ++i)
-	{
-		string fullPath = string(".") + FILE_SEP + files[i];
-		ASSERT_TRUE(TC_File::isFileExist(fullPath, S_IFDIR));
-		ASSERT_TRUE(files[i].at(0) != '.');
-	}
+    vector<string> files;
+    auto selectOnlyDirs = [](const struct dirent* ent) -> int {
+        return ent->d_type == 4;
+    };
+    EXPECT_EQ(1u, TC_File::scanDir(dir, files, selectOnlyDirs, 0, true));
+    EXPECT_EQ(vector<string>{"child"}, files);
+    TC_File::removeFile(dir, true);
 }
 
 TEST_F(UtilFileTest, scanDir_callback_with_ignoreHide)

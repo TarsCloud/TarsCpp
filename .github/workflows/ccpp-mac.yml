@@ -4,6 +4,7 @@ on:
   push:
     branches:
     - master
+    - codex/tarsc-v1
     - "codex/release-*"
 
 jobs:
@@ -13,8 +14,6 @@ jobs:
     
     steps:
     - uses: actions/checkout@v6
-    - name: install
-      run: brew install bison flex
     - name: git
       run: git submodule update --init --recursive
     # The bundled MySQL connector uses policies removed in CMake 4.
@@ -23,8 +22,12 @@ jobs:
         python3 -m venv "$RUNNER_TEMP/cmake3"
         "$RUNNER_TEMP/cmake3/bin/python" -m pip install cmake==3.31.6
         echo "$RUNNER_TEMP/cmake3/bin" >> "$GITHUB_PATH"
+    - name: Install locked host compiler
+      env:
+        TARSC_MIRROR: ${{ vars.TARSC_MIRROR }}
+      run: 'sh scripts/install-tarsc.sh'
     - name: configure
-      run: cmake -S . -B build -DTARS_MYSQL=ON -DTARS_SSL=ON -DTARS_HTTP2=ON -DTARS_PROTOBUF=ON
+      run: cmake -S . -B build -DCMAKE_DISABLE_FIND_PACKAGE_BISON=ON -DCMAKE_DISABLE_FIND_PACKAGE_FLEX=ON -DTARS_MYSQL=ON -DTARS_SSL=ON -DTARS_HTTP2=ON -DTARS_PROTOBUF=ON
     - name: make
       shell: bash
       run: |

@@ -206,7 +206,10 @@ TEST_F(HelloTest, winServerFdLeak)
 		//linux下才有效
 		LOG_CONSOLE_DEBUG << "old fd count:" << ofdCount << ", new fd count:" << nfdCount << endl;
 
-		// ASSERT_TRUE(ofdCount == nfdCount);
+#if TARGET_PLATFORM_LINUX
+        EXPECT_GT(ofdCount, 0);
+        EXPECT_EQ(ofdCount, nfdCount) << "server mode " << i;
+#endif
 	}
 }
 
@@ -368,6 +371,18 @@ TEST_F(HelloTest, winServerHashTag)
 	stopServer(ws);
 }
 
+// Only the config test runs a mock config service. Other WinServer tests
+// should not block on a remote configuration lookup at every startup.
+class ConfigWinServer : public WinServer
+{
+public:
+    void initialize() override
+    {
+        WinServer::initialize();
+        addConfig("test.conf");
+    }
+};
+
 TEST_F(HelloTest, winServerConfig)
 {
     TC_File::removeFile("./test.conf", true);
@@ -386,7 +401,7 @@ TEST_F(HelloTest, winServerConfig)
     offline.set("/tars/application/server<config>", "TestApp.Missing.ConfigObj");
 
     {
-        WinServer ws;
+        ConfigWinServer ws;
 
         startServer(ws, offline, TC_EpollServer::NET_THREAD_MERGE_HANDLES_THREAD);
 
@@ -396,7 +411,7 @@ TEST_F(HelloTest, winServerConfig)
     }
 
     {
-        WinServer ws;
+        ConfigWinServer ws;
 
         startServer(ws, WIN_CONFIG(), TC_EpollServer::NET_THREAD_MERGE_HANDLES_THREAD);
 
@@ -407,7 +422,7 @@ TEST_F(HelloTest, winServerConfig)
 
 
     {
-        WinServer ws;
+        ConfigWinServer ws;
 
         startServer(ws, offline, TC_EpollServer::NET_THREAD_MERGE_HANDLES_THREAD);
 
@@ -418,7 +433,7 @@ TEST_F(HelloTest, winServerConfig)
 
     ConfigImp::setConfigFile("test.conf", "content");
     {
-        WinServer ws;
+        ConfigWinServer ws;
 
         startServer(ws, WIN_CONFIG(), TC_EpollServer::NET_THREAD_MERGE_HANDLES_THREAD);
 

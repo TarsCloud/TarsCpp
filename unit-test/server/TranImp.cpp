@@ -62,11 +62,11 @@ void TranImp::async_call(tars::CurrentPtr current, vector<char> &response)
     _servantPrx->rpc_call_async(id, packet.sFuncName, request.data(), request.size(), cb);
 }
 
-std::atomic<int> wup_trans_count(0);
+std::atomic<int> tup_trans_count(0);
 
 int TranImp::doRequest(tars::CurrentPtr current, vector<char> &response) {
 
-	++wup_trans_count;
+	++tup_trans_count;
 
     async_call(current, response);
 

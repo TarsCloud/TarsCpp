@@ -344,7 +344,7 @@ void TC_ClientSocket::init(const string &sIp, int iPort, int iTimeout)
 		_epoller->enableET(false);
 	}
 
-	_socket.close();
+	TC_ClientSocket::close();
 	_ip         = sIp;
 	_port       = iPort;
 	_timeout    = iTimeout;
@@ -361,6 +361,13 @@ void TC_ClientSocket::init(const string &sIp, int iPort, int iTimeout)
 
 void TC_ClientSocket::close()
 {
+#if TARGET_PLATFORM_WINDOWS
+	// Windows epoll keeps the registration when a socket handle is reused.
+	if (_epoller && _socket.isValid())
+	{
+		_epoller->del(_socket.getfd(), 0, 0);
+	}
+#endif
 	_socket.close();
 }
 
@@ -399,21 +406,32 @@ int TC_TCPClient::checkSocket()
 				iRet = _socket.connectNoThrow(_ip, _port);
 			}
 
+#else
+			_socket.createSocket(SOCK_STREAM, _isIPv6 ? AF_INET6 : AF_INET);
+			_socket.setblock(false);
+			_socket.setNoCloseWait();
+
+			int iRet = _socket.connectNoThrow(_ip, _port);
+#endif
 			if(iRet < 0 && !TC_Socket::isInProgress())
 			{
-				_socket.close();
+				TC_ClientSocket::close();
 				return EM_CONNECT;
 			}
+#if TARGET_PLATFORM_WINDOWS
+			// Start polling after connect so AFD sees an immediate refusal.
+			_epoller->add(_socket.getfd(), 0, EPOLLOUT | EPOLLIN);
+#endif
 			int iRetCode = _epoller->wait(_timeout);
 
 			if (iRetCode < 0)
 			{
-				_socket.close();
+				TC_ClientSocket::close();
 				return EM_SELECT;
 			}
 			else if (iRetCode == 0)
 			{
-				_socket.close();
+				TC_ClientSocket::close();
 				return EM_TIMEOUT;
 			}
 			else
@@ -424,16 +442,16 @@ int TC_TCPClient::checkSocket()
 
 					if(TC_Epoller::errorEvent(ev))
 					{
-						_socket.close();
+						TC_ClientSocket::close();
 						return EM_CONNECT;
 					}
 					else if(TC_Epoller::writeEvent(ev))
 					{
 						int iVal = 0;
-						socklen_t iLen = static_cast<socklen_t>(sizeof(int));
+						SOCKET_LEN_TYPE iLen = static_cast<SOCKET_LEN_TYPE>(sizeof(int));
 						if(_socket.getSockOpt(SO_ERROR, reinterpret_cast<char*>(&iVal), iLen) == -1 || iVal)
 						{
-							_socket.close();
+							TC_ClientSocket::close();
 							return EM_CONNECT;
 						}
 					}
@@ -441,41 +459,10 @@ int TC_TCPClient::checkSocket()
 			}
 			//设置为阻塞模式
 			_socket.setblock(true);
-
-#else
-			_socket.createSocket(SOCK_STREAM, _isIPv6 ? AF_INET6 : AF_INET);
-	        //设置非阻塞模式
-            _socket.setblock(false);
-            _socket.setNoCloseWait();
-            
-	        _epoller->add(_socket.getfd(), 0, EPOLLOUT | EPOLLIN);
-
-	        int iRet = _socket.connectNoThrow(_ip, _port);
-
-            if(iRet < 0 && !TC_Socket::isInProgress())
-            {
-                _socket.close();
-                return EM_CONNECT;
-            }
-            int iRetCode = _epoller->wait(_timeout);
-            if (iRetCode < 0)
-            {
-                _socket.close();
-                return EM_SELECT;
-            }
-            else if (iRetCode == 0)
-            {
-                _socket.close();
-                return EM_TIMEOUT;
-            }
-
-            //设置为阻塞模式
-            _socket.setblock(true);
-#endif
 		}
 		catch(TC_Socket_Exception &ex)
 		{
-			_socket.close();
+			TC_ClientSocket::close();
 			return EM_SOCKET;
 		}
 	}
@@ -493,7 +480,7 @@ int TC_TCPClient::send(const char *sSendBuffer, size_t iSendLen)
 	iRet = _socket.send(sSendBuffer, iSendLen);
 	if(iRet < 0)
 	{
-		_socket.close();
+		TC_ClientSocket::close();
 		return EM_SEND;
 	}
 
@@ -514,19 +501,19 @@ int TC_TCPClient::recv(char *sRecvBuffer, size_t &iRecvLen)
 
 	if (iRetCode < 0)
 	{
-		_socket.close();
+		TC_ClientSocket::close();
 		return EM_SELECT;
 	}
 	else if (iRetCode == 0)
 	{
-		_socket.close();
+		TC_ClientSocket::close();
 		return EM_TIMEOUT;
 	}
 
 	const epoll_event &ev  = _epoller->get(0);
 	if(!TC_Epoller::readEvent(ev) && TC_Epoller::errorEvent(ev))
 	{
-		_socket.close();
+		TC_ClientSocket::close();
 		return EM_CLOSE;
 	}
 #if TARGET_PLATFORM_IOS || TARGET_PLATFORM_LINUX
@@ -540,12 +527,12 @@ int TC_TCPClient::recv(char *sRecvBuffer, size_t &iRecvLen)
 		int iLen = _socket.recv((void*)sRecvBuffer, iRecvLen);
 		if (iLen < 0)
 		{
-			_socket.close();
+			TC_ClientSocket::close();
 			return EM_RECV;
 		}
 		else if (iLen == 0)
 		{
-			_socket.close();
+			TC_ClientSocket::close();
 			return EM_CLOSE;
 		}
 
@@ -573,19 +560,19 @@ int TC_TCPClient::recvBySep(string &sRecvBuffer, const string &sSep)
 
 		if (iRetCode < 0)
 		{
-			_socket.close();
+			TC_ClientSocket::close();
 			return EM_SELECT;
 		}
 		else if (iRetCode == 0)
 		{
-			_socket.close();
+			TC_ClientSocket::close();
 			return EM_TIMEOUT;
 		}
 
 		const epoll_event &ev  = _epoller->get(0);
 		if(!TC_Epoller::readEvent(ev) && TC_Epoller::errorEvent(ev))
 		{
-			_socket.close();
+			TC_ClientSocket::close();
 			return EM_CLOSE;
 		}
 #if TARGET_PLATFORM_IOS
@@ -599,12 +586,12 @@ int TC_TCPClient::recvBySep(string &sRecvBuffer, const string &sSep)
 			int len = _socket.recv((void*)&buffer, sizeof(buffer));
 			if (len < 0 && !TC_Socket::isPending())
 			{
-				_socket.close();
+				TC_ClientSocket::close();
 				return EM_RECV;
 			}
 			else if (len == 0)
 			{
-				_socket.close();
+				TC_ClientSocket::close();
 				return EM_CLOSE;
 			}
 
@@ -640,19 +627,19 @@ int TC_TCPClient::recvAll(string &sRecvBuffer)
 		int iRetCode = _epoller->wait(_timeout);
 		if (iRetCode < 0)
 		{
-			_socket.close();
+			TC_ClientSocket::close();
 			return EM_SELECT;
 		}
 		else if (iRetCode == 0)
 		{
-			_socket.close();
+			TC_ClientSocket::close();
 			return EM_TIMEOUT;
 		}
 
 		const epoll_event &ev  = _epoller->get(0);
 		if(!TC_Epoller::readEvent(ev) && TC_Epoller::errorEvent(ev))
 		{
-			_socket.close();
+			TC_ClientSocket::close();
 			return EM_CLOSE;
 		}
 #if TARGET_PLATFORM_IOS
@@ -666,12 +653,12 @@ int TC_TCPClient::recvAll(string &sRecvBuffer)
 			int len = _socket.recv((void*)sTmpBuffer, LEN_MAXRECV);
 			if (len < 0)
 			{
-				_socket.close();
+				TC_ClientSocket::close();
 				return EM_RECV;
 			}
 			else if (len == 0)
 			{
-				_socket.close();
+				TC_ClientSocket::close();
 				return EM_SUCCESS;
 			}
 
@@ -700,19 +687,19 @@ int TC_TCPClient::recvLength(char *sRecvBuffer, size_t iRecvLen)
 		int iRetCode = _epoller->wait(_timeout);
 		if (iRetCode < 0)
 		{
-			_socket.close();
+			TC_ClientSocket::close();
 			return EM_SELECT;
 		}
 		else if (iRetCode == 0)
 		{
-			_socket.close();
+			TC_ClientSocket::close();
 			return EM_TIMEOUT;
 		}
 
 		const epoll_event &ev  = _epoller->get(0);
 		if(!TC_Epoller::readEvent(ev) && TC_Epoller::errorEvent(ev))
 		{
-			_socket.close();
+			TC_ClientSocket::close();
 			return EM_CLOSE;
 		}
 #if TARGET_PLATFORM_IOS
@@ -724,12 +711,12 @@ int TC_TCPClient::recvLength(char *sRecvBuffer, size_t iRecvLen)
 			int len = _socket.recv((void*)(sRecvBuffer + iRecvLen), iRecvLeft);
 			if (len < 0)
 			{
-				_socket.close();
+				TC_ClientSocket::close();
 				return EM_RECV;
 			}
 			else if (len == 0)
 			{
-				_socket.close();
+				TC_ClientSocket::close();
 				return EM_CLOSE;
 			}
 
@@ -796,7 +783,7 @@ int TC_UDPClient::checkSocket()
 		}
 		catch(TC_Socket_Exception &ex)
 		{
-			_socket.close();
+			TC_ClientSocket::close();
 			return EM_SOCKET;
 		}
 
@@ -822,12 +809,12 @@ int TC_UDPClient::checkSocket()
 		}
 		catch(TC_SocketConnect_Exception &ex)
 		{
-			_socket.close();
+			TC_ClientSocket::close();
 			return EM_CONNECT;
 		}
 		catch(TC_Socket_Exception &ex)
 		{
-			_socket.close();
+			TC_ClientSocket::close();
 			return EM_SOCKET;
 		}
 	}
@@ -880,7 +867,7 @@ int TC_UDPClient::recv(char *sRecvBuffer, size_t &iRecvLen, string &sRemoteIp, u
 	const epoll_event &ev  = _epoller->get(0);
 	if(TC_Epoller::errorEvent(ev))
 	{
-		_socket.close();
+		TC_ClientSocket::close();
 		return EM_CLOSE;
 	}
 #if TARGET_PLATFORM_IOS

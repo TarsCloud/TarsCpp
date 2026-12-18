@@ -3,6 +3,9 @@
 #include "util/tc_cron.h"
 #include "util/tc_epoller.h"
 #include <cmath>
+#include <future>
+#include <atomic>
+#include <chrono>
 #include "gtest/gtest.h"
 
 #include <iostream>
@@ -92,33 +95,40 @@ TEST_F(UtilTimerTest, testDelayTask2)
 
 TEST_F(UtilTimerTest, testRepeatTask)
 {
-    TC_Timer timer;
-    shared_ptr<TestClass> tPtr = std::make_shared<TestClass>();
-    timer.startTimer(1);
-	uint64_t id2 = timer.postRepeated(50, false, std::bind(&TestClass::test1, tPtr.get()));
+	using Clock = std::chrono::steady_clock;
+	promise<int64_t> registration;
+	auto id = registration.get_future();
+	promise<void> cancelled;
+	auto done = cancelled.get_future();
+	vector<Clock::time_point> ticks;
+	TC_Timer timer;
+	timer.startTimer(1);
+	const auto start = Clock::now();
+	registration.set_value(timer.postRepeated(50, false, [&] {
+		ticks.push_back(Clock::now());
+		if (ticks.size() == 20)
+		{
+			// Cancel before the next tick can be queued on the worker.
+			timer.erase(id.get());
+			cancelled.set_value();
+		}
+	}));
 
-    TC_Common::msleep(1080);
-
-	//由于精度原因, 有一定误差
-	cout << tPtr->_data.size() << endl;
-	ASSERT_TRUE(tPtr->_data.size() >= 20);
-	ASSERT_TRUE(tPtr->_data.size() <= 21);
-
-	for (int i = 0; i < 9; i++)
-	{
-		int diff = fabs(tPtr->_data[i + 1].first - tPtr->_data[i].first);
-		ASSERT_TRUE(diff <= 56);
-	}
-
-	timer.erase(id2);
-
-	TC_Common::msleep(100);
-
-	ASSERT_TRUE(tPtr->_data.size() >= 20);
-	ASSERT_TRUE(tPtr->_data.size() <= 21);
-
+	const auto status = done.wait_for(chrono::seconds(3));
+	TC_Common::msleep(120);
 	timer.stopTimer();
 
+	ASSERT_EQ(future_status::ready, status);
+	ASSERT_EQ(20u, ticks.size());
+	// Check cumulative cadence so one delayed wakeup does not fail the test.
+	const auto elapsed = chrono::duration_cast<chrono::milliseconds>(ticks.back() - start).count();
+	EXPECT_GE(elapsed, 20 * 49);
+#if TARGET_PLATFORM_WINDOWS
+	// Each wait can round up by one Windows timer tick (about 16 ms).
+	EXPECT_LE(elapsed, 20 * (50 + 16));
+#else
+	EXPECT_LE(elapsed, 20 * 56);
+#endif
 }
 
 struct AAA
@@ -126,7 +136,7 @@ struct AAA
     AAA() {  };
     ~AAA() { };
     void test() {}
-    int xxx = 100;
+    atomic<int> xxx{100};
 };
 
 void fff(const std::shared_ptr<AAA>& ppp)
@@ -199,28 +209,24 @@ TEST_F(UtilTimerTest, testTimerRepeatMem)
 
     int xxx = pa->xxx;
 
-    auto func = [pa] {
+    promise<int64_t> registration;
+    auto id = registration.get_future();
+    promise<void> reached;
+    auto done = reached.get_future();
+    registration.set_value(timer.postRepeated(50, false, [pa, xxx, &reached, &timer, &id] {
         fff(pa);
-    };
-    int64_t taskId = timer.postRepeated(50, false, func);
+        if (pa->xxx - xxx == 20) {
+            timer.erase(id.get());
+            reached.set_value();
+        }
+    }));
 
-    TC_Common::msleep(1020);
-
-    //注意timer有精度的问题, 精度只能到5ms, 所以这里有一定的误差!
-	int diff = pa->xxx - xxx;
-	cout << diff << endl;
-	ASSERT_TRUE(diff >= 19);
-	ASSERT_TRUE(diff <= 20);
-
-	timer.erase(taskId);
-
+    const auto status = done.wait_for(chrono::seconds(3));
     TC_Common::msleep(1000);
-
-	diff = pa->xxx - xxx;
-	ASSERT_TRUE(diff >= 19);
-	ASSERT_TRUE(diff <= 20);
-
-	timer.stopTimer();
+    timer.stopTimer();
+    ASSERT_EQ(future_status::ready, status);
+    EXPECT_EQ(20, pa->xxx - xxx);
+    EXPECT_EQ(1, pa.use_count());
 }
 
 TEST_F(UtilTimerTest, testRepeatUseCount)

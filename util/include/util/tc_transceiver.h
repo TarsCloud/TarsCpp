@@ -453,6 +453,9 @@ protected:
 	/**
 	 * 检查连接超时
 	 */
+#if TARGET_PLATFORM_WINDOWS
+	void checkConnectError(int64_t deadline, int delay);
+#endif
 	void checkConnectTimeout();
 
     /** 
