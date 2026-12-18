@@ -1,14 +1,13 @@
 [点我查看中文版](README.zh.md)
 
-> [TarsCpp with the unified compiler (preview)](tools/tarsc.md)
-
+> [Building TarsCpp with tarsc](tools/tarsc.md)
 
 This project is the source code of the Tars RPC framework C++ language.
 
 Directory |Features
 ------------------|----------------
 [servant](https://github.com/TarsCloud/TarsCpp/tree/master/servant)      |Source code implementation of C++ language framework rpc
-[tools](https://github.com/TarsCloud/TarsCpp/tree/master/tools)        |Source code implementation of C++ language framework IDL tool
+[tools](https://github.com/TarsCloud/TarsCpp/tree/master/tools)        |Host tarsc integration and optional Protobuf plugin
 [util](https://github.com/TarsCloud/TarsCpp/tree/master/util)         |Source code implementation of C++ language framework basic tool library
 [examples](https://github.com/TarsCloud/TarsCpp/tree/master/examples)     |Sample code for the C++ language framework, including: quick start examples, introduction to promise programming, examples of pressure test programs
 [unittest](https://github.com/TarsCloud/tars-unittest/tree/master)      |Unittest of tarscpp rpc framework base on GoogleTest test framework. You can download it as a git submodule using 'git submodule init unittest;git submodule update' command.
@@ -21,9 +20,9 @@ Dependent environment
 Software |version requirements
 ------|--------
 linux kernel:   |	2.6.18 and above
-gcc:          	|   4.1.2 and above glibc-devel
+gcc:          	|   C++11 support and glibc-devel. Use GCC 11+ with the default MySQL build
 tarsc | Host compiler pinned by tarsc.lock, see [setup](tools/tarsc.md)
-cmake:       	|   3.2 and above
+cmake:       	|   3.16 minimum, 3.19+ recommended for the default build
 MySQL C API | 26.10.0.1 (Innovation)
 
 [Run the native MySQL checks on Windows, Linux and macOS](scripts/README.md)
@@ -32,22 +31,23 @@ With `TARS_MYSQL=ON` (default), CMake verifies the SHA-256 of the [CNB source pa
 
 Rebuild applications with the new headers and library. TC_Mysql now keeps the client's default TLS preference, which allows fallback to an unencrypted connection. See the package LICENSE for MySQL and third-party terms.
 
-Compile and install
-```
+### Install the IDL compiler
+
+Before configuring CMake, run `sh scripts/install-tarsc.sh` or `.\scripts\install-tarsc.ps1` in Windows PowerShell. The installer verifies the host tool against `tarsc.lock` and shares it through `~/.tars/versions` or `TARSC_CACHE_DIR`. For offline use, pass `--assets DIRECTORY` (PowerShell `-Assets DIRECTORY`) with the matching ZIP.
+
+### Compile and install
+
+```bash
 git clone https://github.com/TarsCloud/TarsCpp.git --recursive
 cd TarsCpp
-cmake .
-make
-make install
+sh scripts/install-tarsc.sh
+cmake -P cmake/CheckTarsc.cmake
+cmake -S . -B build
+cmake --build build --parallel 4
+cmake --install build
 ```
 
 Detailed [reference](https://tarscloud.github.io/TarsDocs_en/)
-
-
-### Install the IDL compiler
-
-Before generating code, run `sh scripts/install-tarsc.sh` or `.\scripts\install-tarsc.ps1` in Windows PowerShell. The installer verifies the host tool against `tarsc.lock` and shares it through `~/.tars/versions` or `TARSC_CACHE_DIR`. For offline use, pass `--assets DIRECTORY` (PowerShell `-Assets DIRECTORY`) with the matching ZIP.
-
 
 ## TARS v1 Push Callback
 
