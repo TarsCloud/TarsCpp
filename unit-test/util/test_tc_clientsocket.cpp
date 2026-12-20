@@ -37,6 +37,23 @@ TEST_F(UtilClientSocketTest, testParseEndpoint)
 	ASSERT_TRUE(ep.getPort() == 3000);
 }
 
+TEST_F(UtilClientSocketTest, testParseEndpointAuthenticationTransport)
+{
+	EXPECT_THROW(TC_Endpoint("udp -h 127.0.0.1 -p 17890 -e 1"), TC_EndpointParse_Exception);
+
+	TC_Endpoint udp("udp -h 127.0.0.1 -p 17890 -e 0");
+	EXPECT_TRUE(udp.isUdp());
+	EXPECT_EQ(TC_Endpoint::AUTH_TYPENONE, udp.getAuthType());
+
+	TC_Endpoint tcp("tcp -h 127.0.0.1 -p 17890 -e 1");
+	EXPECT_TRUE(tcp.isTcp());
+	EXPECT_EQ(TC_Endpoint::AUTH_TYPELOCAL, tcp.getAuthType());
+
+	TC_Endpoint ssl("ssl -h 127.0.0.1 -p 17890 -e 1");
+	EXPECT_TRUE(ssl.isSSL());
+	EXPECT_EQ(TC_Endpoint::AUTH_TYPELOCAL, ssl.getAuthType());
+}
+
 TEST_F(UtilClientSocketTest, testSepEndpointOK)
 {
 	vector<string> v = TC_Endpoint::sepEndpoint("tcp -h 127.0.0.1 -p 17890 -t 3000:tcp -h 127.0.0.1 -p 17890 -t 3001");

@@ -240,6 +240,11 @@ void TC_Endpoint::parse(const string &str)
 		_weight = (_weight > 100 ? 100 : _weight);
 	}
 
+	if(isUdp() && _authType == AUTH_TYPELOCAL)
+	{
+		throw TC_EndpointParse_Exception("TC_Endpoint::parse authentication is not supported for udp : " + str);
+	}
+
 	if(_host.empty())
 	{
 		throw TC_EndpointParse_Exception("TC_Endpoint::parse error : host must not be empty: " + str);
