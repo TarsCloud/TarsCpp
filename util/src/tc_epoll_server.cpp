@@ -1497,6 +1497,34 @@ TC_EpollServer::BindAdapter::~BindAdapter()
 
 }
 
+bool TC_EpollServer::BindAdapter::checkAndRememberAuthNonce(const std::string &nonce, time_t expiresAt)
+{
+    const size_t maxAuthNonces = 64 * 1024;
+    const time_t now = TNOW;
+    std::lock_guard<std::mutex> lock(_authNonceMutex);
+
+    while (!_authNonceExpirations.empty() && _authNonceExpirations.begin()->first <= now)
+    {
+        const auto expiration = _authNonceExpirations.begin();
+        const auto nonceIt = _authNonces.find(expiration->second);
+        if (nonceIt != _authNonces.end() && nonceIt->second == expiration->first)
+        {
+            _authNonces.erase(nonceIt);
+        }
+        _authNonceExpirations.erase(expiration);
+    }
+
+    if (expiresAt <= now || _authNonces.find(nonce) != _authNonces.end() ||
+        _authNonces.size() >= maxAuthNonces)
+    {
+        return false;
+    }
+
+    _authNonces.emplace(nonce, expiresAt);
+    _authNonceExpirations.emplace(expiresAt, nonce);
+    return true;
+}
+
 
 void TC_EpollServer::BindAdapter::bind()
 {

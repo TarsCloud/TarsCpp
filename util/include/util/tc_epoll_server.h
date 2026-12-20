@@ -1442,6 +1442,12 @@ public:
         }
 
         /**
+         * Atomically records a verified authentication nonce until it expires.
+         * Returns false for a replay or when the bounded cache cannot safely accept it.
+         */
+        bool checkAndRememberAuthNonce(const std::string &nonce, time_t expiresAt);
+
+        /**
          * set openssl ctx
          * @param ctx
          */
@@ -1657,6 +1663,13 @@ public:
          */
         std::string             _accessKey;
         std::string             _secretKey;
+
+        /**
+         * Recently accepted authentication nonces, shared by every connection on this adapter.
+         */
+        std::mutex                              _authNonceMutex;
+        std::unordered_map<std::string, time_t> _authNonces;
+        std::multimap<time_t, std::string>      _authNonceExpirations;
 
         /**
          * 是否手工监听
