@@ -32,6 +32,14 @@ public:
 public:
     const static    int iValidVersion       = 13;
 
+    const static    uint64_t iMaxFramePayloadSize   = 16ULL * 1024 * 1024;
+
+    const static    uint64_t iMaxMessagePayloadSize = 64ULL * 1024 * 1024;
+
+    const static    size_t iMaxFragmentCount        = 1024;
+
+    const static    uint64_t iMaxFragmentDurationMs = 30ULL * 1000;
+
     const static    unsigned char ucPayloadFlag      = 129;
 
     const static    unsigned char ucBinPayloadFlag   = 130;
@@ -67,7 +75,8 @@ public:
 protected:
     static  TC_NetWorkBuffer::PACKET_TYPE parseBin(TC_NetWorkBuffer &in, vector<char> &out);
 
-    static  int parseDataHeader(TC_NetWorkBuffer &in, unsigned int& nMinExpectedSize, uint64_t& ullPayloadSize, int& iMasksOffset, int& iStartLen, bool& bMultiFrame);
+    static  int parseDataHeader(TC_NetWorkBuffer &in, size_t& nMinExpectedSize, uint64_t& ullPayloadSize,
+                                size_t& iMasksOffset, size_t& iStartLen, bool& bMultiFrame);
 
     static TC_NetWorkBuffer::PACKET_TYPE doHttpHandshake(TC_NetWorkBuffer &in, vector<char> &out);
 
