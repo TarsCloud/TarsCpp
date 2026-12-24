@@ -20,14 +20,14 @@ Tars整体介绍文档请阅读: https://tarscloud.gitbook.io/
 软件 |软件要求
 ------|--------
 linux内核版本:      |	2.6.18及以上版本
-gcc版本:          	|   支持 C++11，需安装 glibc-devel。默认启用 MySQL 时使用 GCC 11+
+gcc版本:          	|   支持 C++11，需安装 glibc-devel。MySQL 客户端按编译器版本选择
 tarsc | 使用 tarsc.lock 锁定的宿主机编译器，见 [安装指南](tools/tarsc.zh.md)
 cmake版本：       	|   最低 3.16，默认构建建议 3.19+
 MySQL C API | 26.10.0.1（Innovation）
 
 [在 Windows、Linux 和 macOS 上验证 MySQL 客户端](scripts/README.md)
 
-默认启用 `TARS_MYSQL=ON`。CMake 从 [CNB 下载源码包](https://cnb.cool/tarsyun/tars/src/-/packages/maven/tars:mysql-client-src/-/tag/26.10.0.1)，校验 SHA-256，只编译静态客户端及其依赖。建议使用 CMake 3.19 及以上版本，Linux 构建需要 GCC 11 或更新版本，以及 ncurses 开发包（Debian 和 Ubuntu 使用 `libncurses-dev`）。关闭 `TARS_SSL` 时需安装 OpenSSL 1.1.1 或更高版本的开发包，启用时复用 Tars 编译的 OpenSSL。无需 MySQL 时可指定 `-DTARS_MYSQL=OFF`。
+默认启用 `TARS_MYSQL=ON`，并按 GNU 编译器版本自动选择 MySQL 客户端。GCC 11 及以上使用 26.10.0.1，CMake 从 [CNB 下载源码包](https://cnb.cool/tarsyun/tars/src/-/packages/maven/tars:mysql-client-src/-/tag/26.10.0.1)，校验 SHA-256 后编译静态客户端。GCC 11 以下使用 Connector/C 6.1.11。该旧客户端不支持 MySQL 8 默认的 `caching_sha2_password` 认证，连接时需要服务端启用兼容的认证方式。新版客户端构建建议使用 CMake 3.19 及以上版本；Linux 构建需要 ncurses 开发包（Debian 和 Ubuntu 使用 `libncurses-dev`）。关闭 `TARS_SSL` 时需安装 OpenSSL 1.1.1 或更高版本的开发包，启用时复用 Tars 编译的 OpenSSL。无需 MySQL 时可指定 `-DTARS_MYSQL=OFF`。
 
 升级后请使用新版头文件和静态库重新编译应用。TC_Mysql 使用客户端默认策略，优先尝试 TLS，允许回退到未加密连接。MySQL 及第三方组件的许可条款见源码包中的 LICENSE。
 
