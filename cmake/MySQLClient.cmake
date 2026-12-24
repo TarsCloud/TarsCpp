@@ -1,5 +1,16 @@
+# The current MySQL client requires GCC 11. Use legacy Connector/C for older
+# GNU compilers.
+if(CMAKE_CXX_COMPILER_ID STREQUAL "GNU" AND CMAKE_CXX_COMPILER_VERSION VERSION_LESS 11)
+    set(MYSQL_CLIENT_VERSION "6.1.11")
+    message(STATUS "Using MySQL Connector/C ${MYSQL_CLIENT_VERSION} for GCC ${CMAKE_CXX_COMPILER_VERSION}")
+    add_definitions(-DTARS_MYSQL_LEGACY_CLIENT=1)
+    include("${CMAKE_CURRENT_LIST_DIR}/MySQLClientLegacy.cmake")
+    return()
+endif()
+
 # Build only the static C API from a subset of the signed MySQL Community sources.
 set(MYSQL_CLIENT_VERSION "26.10.0.1")
+message(STATUS "Using MySQL C API client ${MYSQL_CLIENT_VERSION} for ${CMAKE_CXX_COMPILER_ID} ${CMAKE_CXX_COMPILER_VERSION}")
 set(MYSQL_ROOT "${THIRDPARTY_PATH}/mysql")
 set(MYSQL_DIR_INC "${MYSQL_ROOT}/include")
 set(MYSQL_DIR_LIB "${MYSQL_ROOT}/lib")
