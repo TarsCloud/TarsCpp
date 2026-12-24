@@ -70,7 +70,7 @@ private:
     /**
      * 是否需要退出
      */
-    bool            _terminate;
+    std::atomic<bool> _terminate;
 
     /**
      * 异步队列

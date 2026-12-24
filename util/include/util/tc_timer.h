@@ -16,6 +16,8 @@
 
 #pragma once
 
+#include <algorithm>
+#include <chrono>
 #include <mutex>
 #include <condition_variable>
 #include <unordered_map>
@@ -104,7 +106,7 @@ public:
     template <class F, class... Args>
     int64_t postAtTime(int64_t fireMillseconds, F &&f, Args &&... args)
     {
-	    return post(create(fireMillseconds, 0,"", f, args...));
+	    return post(create(fireMillseconds > 0 ? fireMillseconds : 0, 0,"", f, args...));
     }
 
     /**
@@ -115,9 +117,7 @@ public:
     template <class F, class... Args>
     int64_t postDelayed(int64_t delayMillseconds, F &&f, Args &&... args)
     {
-        uint64_t fireMillseconds = TC_TimeProvider::getInstance()->getNowMs() + delayMillseconds;
-
-        return post(create(fireMillseconds, 0,"", f, args...));
+        return post(create(relativeDeadline(delayMillseconds), 0, "", f, args...));
     }
 
     /**
@@ -129,15 +129,7 @@ public:
     template <class F, class... Args>
     int64_t postRepeated(int64_t repeatTime, bool execNow, F &&f, Args &&... args)
     {
-        uint64_t fireMillseconds;
-
-        if(execNow) {
-            fireMillseconds = TC_TimeProvider::getInstance()->getNowMs();
-        }else {
-            fireMillseconds = TC_TimeProvider::getInstance()->getNowMs() + repeatTime;
-        }
-
-		return post(create(fireMillseconds, repeatTime,"", f, args...),true);
+        return post(create(relativeDeadline(execNow ? 0 : repeatTime), repeatTime, "", f, args...), true);
 	}
 
     /**
@@ -171,7 +163,7 @@ public:
     /**
      * 下一次定时器的时间
      */
-    int64_t nextTimer() const { return _nextTimer; }
+    int64_t nextTimer() const;
 
     /**
      * 判断循环是否还存在
@@ -186,7 +178,7 @@ public:
 
 protected:
     template <class F, class... Args>
-    shared_ptr<Func> create(int64_t fireMillseconds, int64_t repeatTime, const string & cronexpr, F &&f, Args &&... args)
+    shared_ptr<Func> create(uint64_t fireMillseconds, int64_t repeatTime, const string & cronexpr, F &&f, Args &&... args)
     {
         //定义返回值类型
         using RetType = decltype(f(args...));
@@ -241,12 +233,12 @@ protected:
 						if (p->_cron.isset)
 						{
 							p->_fireMillseconds =
-									TC_Cron::nextcron(p->_cron, p->_fireMillseconds / 1000) * 1000;
+									TC_Cron::nextcron(p->_cron, (std::max)(p->_fireMillseconds, TNOWMS) / 1000) * 1000;
 							this->post(p);
 						}
 						else if (repeatTime > 0)
 						{
-							p->_fireMillseconds = TC_TimeProvider::getInstance()->getNowMs() + repeatTime;
+							p->_fireMillseconds = relativeDeadline(repeatTime);
 							this->post(p);
 						}
 					}
@@ -262,7 +254,7 @@ protected:
     /**
      * 触发事件
      * @param ms: 如果没有事件了, 默认休息时间
-     * @return >=0, 下一次等待时间(如果事件了, 则是ms+TNOWMS)
+     * @return >=0, 下一次等待时间(毫秒)
      */
     int64_t fireEvents(int64_t ms);
 
@@ -292,11 +284,31 @@ protected:
 	uint32_t genUniqueId();
 
 protected:
-    std::mutex          _mutex;
+    // Keep two ordered ranges in the existing index without changing the
+    // layout of TC_TimerBase (also embedded in TC_Epoller). Unix times are
+    // non-negative int64_t values. The upper half holds steady deadlines.
+    static constexpr uint64_t STEADY_TAG = uint64_t(1) << 63;
+    static int64_t steadyMs()
+    {
+        return std::chrono::duration_cast<std::chrono::milliseconds>(
+            std::chrono::steady_clock::now().time_since_epoch()).count();
+    }
+
+    static uint64_t relativeDeadline(int64_t delay)
+    {
+        const auto now = steadyMs();
+        return STEADY_TAG | (now + (std::min)((std::max)(delay, int64_t(0)), INT64_MAX - now));
+    }
+
+    void collectDueLocked(EVENT_SET &events, uint64_t wall, int64_t steady);
+    int64_t nextTimerLocked() const;
+    int64_t waitTimeLocked(int64_t fallback) const;
+
+    mutable std::mutex  _mutex;
 
     std::condition_variable _cond;
 
-    int64_t     _nextTimer = -1;//下一次需要触发的时间, <0:  表示无下一次事件
+    int64_t     _nextTimer = -1; // Unix projection for existing callers
 
     MAP_EVENT   _mapEvent;      //id, 事件
 
@@ -353,7 +365,7 @@ protected:
 	void run();
 
 protected:
-	bool        _terminate = false;
+	std::atomic<bool> _terminate{false};
 
 	TC_ThreadPool _tpool;
 };

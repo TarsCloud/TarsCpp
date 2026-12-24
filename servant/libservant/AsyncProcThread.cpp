@@ -131,7 +131,7 @@ void AsyncProcThread::callback(ReqMessage * msg)
 
 	if(msg->adapter)
 	{
-		pServantProxyThreadData->_data._szHost = msg->adapter->endpoint().desc();
+		pServantProxyThreadData->_data._szHost = msg->data._szHost;
 	}
 
 	try

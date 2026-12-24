@@ -15,6 +15,7 @@
  */
 #pragma once
 
+#include <atomic>
 #include "servant/Communicator.h"
 #include "servant/Message.h"
 #include "servant/AdapterProxy.h"
@@ -292,7 +293,7 @@ private:
 	/**
 	 * 是否完成初始化
 	 */
-	bool 								  _hasInitialize = false;
+	std::atomic<bool> _hasInitialize{false};
 };
 ///////////////////////////////////////////////////////////////////////////////////
 }

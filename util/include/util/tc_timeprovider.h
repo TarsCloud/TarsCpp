@@ -66,7 +66,8 @@ public:
         TC_Common::gettimeofday(tv);
         _t[0] = tv;
         _t[1] = tv;
-        _snap_tv = tv;
+        _snap_sec = tv.tv_sec;
+        _snap_usec = tv.tv_usec;
         _snap_tsc = 0;
         _snap_cpu_cycle = 0;
         _now_sec.store(tv.tv_sec, std::memory_order_relaxed);
@@ -148,14 +149,15 @@ private:
     std::atomic<time_t> _now_sec;
 
     std::atomic<uint64_t> _seq;
-    timeval             _snap_tv;
-    uint64_t            _snap_tsc;
-    double              _snap_cpu_cycle;
+    std::atomic<decltype(timeval::tv_sec)> _snap_sec;
+    std::atomic<decltype(timeval::tv_usec)> _snap_usec;
+    std::atomic<uint64_t> _snap_tsc;
+    std::atomic<double> _snap_cpu_cycle;
 
     uint64_t            _last_mono_us = 0;
     uint64_t            _last_cal_tsc = 0;
 
-    bool                _terminate = false;
+    std::atomic<bool> _terminate{false};
 };
 
 }

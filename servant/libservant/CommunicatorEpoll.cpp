@@ -82,59 +82,39 @@ void CommunicatorEpoll::handleServantThreadQuit(uint16_t iSeq)
 
 void CommunicatorEpoll::notifyServantThreadQuit(uint16_t iSeq)
 {
-
-	if(_scheduler)
-	{
-		//CommunicatorEpoll还没有退出!
-		if (_threadId == this_thread::get_id())
-		{
-			//同一个线程里面结束, 直接释放相关资源即可
-			CommunicatorEpoll::handleServantThreadQuit(iSeq);
-		}
-		else
-		{
-            //等待数据都发送出去, 避免业务线程退出以后, 还有数据没有发送出去, 这里处理不够优雅!
-            {
-                std::lock_guard<std::mutex> lock(_mutex);
-
-                //再做一次判断
-                if (_scheduler)
-                {
-                    //通知网络线程去释放资源!
-                    _epoller->asyncCallback(std::bind(&CommunicatorEpoll::handleServantThreadQuit, this, iSeq));
-                }
-            }
-		}
-	}
+    // Pin the scheduler while posting. Its owner may be tearing down the loop.
+    auto scheduler = std::atomic_load(&_scheduler);
+    if (!scheduler) return;
+    if (_threadId == this_thread::get_id())
+        handleServantThreadQuit(iSeq);
+    else
+    {
+        std::weak_ptr<CommunicatorEpoll> weak = shared_from_this();
+        scheduler->getEpoller()->asyncCallback([weak, iSeq] {
+            auto self = weak.lock();
+            if (self && std::atomic_load(&self->_scheduler))
+                self->handleServantThreadQuit(iSeq);
+        });
+    }
 }
 
 void CommunicatorEpoll::notifyTerminate()
 {
-    if (_scheduler)
-    {
-        if(_threadId == this_thread::get_id())
-        {
-            //同一个线程里面结束, 直接释放相关资源即可
-            CommunicatorEpoll::handleTerminate();
-        }
-        else
-        {
-            std::lock_guard<std::mutex> lock(_mutex);
-
-            if (_scheduler)
-            {
-                //通知网络线程去释放资源!
-                _epoller->syncCallback(std::bind(&CommunicatorEpoll::handleTerminate, this), 1000);
-            }
-        }
-    }
+    auto scheduler = std::atomic_load(&_scheduler);
+    if (!scheduler) return;
+    if (_threadId == this_thread::get_id())
+        handleTerminate();
+    else
+        scheduler->getEpoller()->syncCallback(
+            std::bind(&CommunicatorEpoll::handleTerminate, shared_from_this()), 1000);
 }
 
 void CommunicatorEpoll::handleTerminate()
 {
 	assert(_threadId == this_thread::get_id());
 
-    if (_scheduler)
+    auto scheduler = std::atomic_exchange(&_scheduler, shared_ptr<TC_CoroutineScheduler>());
+    if (scheduler)
     {
         for (size_t i = 0; i < MAX_CLIENT_NOTIFYEVENT_NUM; ++i)
         {
@@ -169,7 +149,7 @@ void CommunicatorEpoll::handleTerminate()
         //独立启动的才需要释放协程调度器, 复用其他协程是不能停止调度器的!
         if(!this->isSchedCommunicatorEpoll())
         {
-            _scheduler->terminate();
+            scheduler->terminate();
 
             assert(_pSptd);
 
@@ -178,7 +158,6 @@ void CommunicatorEpoll::handleTerminate()
             ServantProxyThreadData::reset();
         }
 
-        _scheduler.reset();
 
         StatReport::MapStatMicMsg *pmStatMicMsg = NULL;
 
@@ -514,7 +493,7 @@ void CommunicatorEpoll::doReconnect()
 {
 	assert(_threadId == this_thread::get_id());
 
-	int64_t iNow = TNOWMS;
+	int64_t iNow = TC_SteadyClock::ms();
 
     set<AdapterProxy*> does;
 	while(!_reconnect.empty())
@@ -591,7 +570,7 @@ void CommunicatorEpoll::initializeEpoller()
 {
 	_threadId = this_thread::get_id();
 
-    _scheduler = TC_CoroutineScheduler::scheduler();
+    std::atomic_store(&_scheduler, TC_CoroutineScheduler::scheduler());
 
      assert(_scheduler);
 

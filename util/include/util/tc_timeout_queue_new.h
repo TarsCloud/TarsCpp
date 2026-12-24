@@ -15,6 +15,7 @@
  */
 #pragma once
 
+#include "util/tc_steady_clock.h"
 #include <map>
 #include <list>
 #include <functional>
@@ -144,6 +145,7 @@ public:
      * @return true  成功 false 失败
      */
     bool push(T& ptr, uint32_t uniqId,int64_t timeout,bool hasSend = true);
+    bool pushSteady(T& ptr, uint32_t uniqId,int64_t timeout,bool hasSend = true);
 
     /**
      * @brief 超时删除数据
@@ -245,6 +247,11 @@ template<typename T> uint32_t TC_TimeoutQueueNew<T>::generateId()
 
 template<typename T> bool TC_TimeoutQueueNew<T>::push(T& ptr, uint32_t uniqId,int64_t timeout,bool hasSend)
 {
+    return pushSteady(ptr, uniqId, TC_SteadyClock::deadline(timeout > 0 ? timeout : 0, TNOWMS), hasSend);
+}
+
+template<typename T> bool TC_TimeoutQueueNew<T>::pushSteady(T& ptr, uint32_t uniqId,int64_t timeout,bool hasSend)
+{
     PtrInfo pi;
     pi.ptr = ptr;
     pi.hasSend = hasSend;
@@ -271,7 +278,7 @@ template<typename T> bool TC_TimeoutQueueNew<T>::push(T& ptr, uint32_t uniqId,in
 
 template<typename T> void TC_TimeoutQueueNew<T>::timeout()
 {
-    int64_t iNow = TNOWMS;
+    int64_t iNow = TC_SteadyClock::ms();
     while(true)
     {
         typename time_type::iterator it = _time.begin();
@@ -290,7 +297,7 @@ template<typename T> void TC_TimeoutQueueNew<T>::timeout()
 
 template<typename T> bool TC_TimeoutQueueNew<T>::timeout(T & t)
 {
-    int64_t iNow = TNOWMS;
+    int64_t iNow = TC_SteadyClock::ms();
     if(_time.empty())
         return false;
     typename time_type::iterator it = _time.begin();
@@ -311,7 +318,7 @@ template<typename T> void TC_TimeoutQueueNew<T>::timeout(data_functor &df)
 {
     while(true)
     {
-        int64_t iNow = TNOWMS;
+        int64_t iNow = TC_SteadyClock::ms();
         T ptr;
         typename time_type::iterator it = _time.begin();
         if(_time.end() == it || it->first>iNow)

@@ -277,7 +277,7 @@ void TC_EpollServer::Handle::handleOnceCoroutine()
                     //关闭连接的通知消息
                     handleClose(data);
                 }
-                else if ((TNOWMS - data->recvTimeStamp()) > (uint64_t)_bindAdapter->getQueueTimeout())
+                else if (data->queueElapsedMs() > int64_t(_bindAdapter->getQueueTimeout()))
                 {
                     //数据在队列中已经超时了
                     handleTimeout(data);
@@ -423,8 +423,7 @@ void TC_EpollServer::Handle::handleOnceThread()
     };
 
     HandleBatchFlushGuard batchGuard(canBatchSend ? _netThread : NULL);
-    const uint64_t nowMs = TNOWMS;
-    const uint64_t queueTimeout = (uint64_t)_bindAdapter->getQueueTimeout();
+    const int64_t queueTimeout = _bindAdapter->getQueueTimeout();
 
     for (size_t i = 0; i < batchCount; ++i)
     {
@@ -443,7 +442,7 @@ void TC_EpollServer::Handle::handleOnceThread()
                 }
                 //关闭连接的通知消息
                 handleClose(data);
-            } else if (nowMs > (uint64_t)data->recvTimeStamp() && (nowMs - data->recvTimeStamp()) > queueTimeout)
+            } else if (data->queueElapsedMs() > queueTimeout)
             {
                 //数据在队列中已经超时了
                 handleTimeout(data);
@@ -600,7 +599,7 @@ TC_EpollServer::Connection::Connection(const shared_ptr<ConnectionList> &connLis
 {
     assert(fd != -1);
 
-    _iLastRefreshTime = TNOW;
+    _iLastRefreshTime = TC_SteadyClock::seconds();
 }
 
 TC_EpollServer::Connection::Connection(const shared_ptr<ConnectionList> &connList, BindAdapter *pBindAdapter, int fd, detail::LogInterface *logger)
@@ -616,7 +615,7 @@ TC_EpollServer::Connection::Connection(const shared_ptr<ConnectionList> &connLis
 
 {
     // LOG_CONSOLE_DEBUG << endl;
-    _iLastRefreshTime = TNOW;
+    _iLastRefreshTime = TC_SteadyClock::seconds();
 }
 
 TC_EpollServer::Connection::~Connection()
@@ -694,7 +693,7 @@ bool TC_EpollServer::Connection::handleOutputImp(const shared_ptr<TC_Epoller::Ep
     }
 
     {
-        const time_t iTimeOutStamp = getTimeout() + TNOW;
+        const time_t iTimeOutStamp = getTimeout() + TC_SteadyClock::seconds();
         if (iTimeOutStamp - _iLastRefreshTime >= 1)
         {
             auto cl = _connList.lock();
@@ -732,7 +731,7 @@ bool TC_EpollServer::Connection::handleInputImp(const shared_ptr<TC_Epoller::Epo
     }
 
     {
-        const time_t iTimeOutStamp = getTimeout() + TNOW;
+        const time_t iTimeOutStamp = getTimeout() + TC_SteadyClock::seconds();
         if (iTimeOutStamp - _iLastRefreshTime >= 1)
         {
             auto cl = _connList.lock();
@@ -973,15 +972,15 @@ int TC_EpollServer::Connection::checkFlow(TC_NetWorkBuffer& sendBuffer, size_t l
         if(_accumulateBufferSize == 0)
         {
             //开始积压
-            _lastCheckTime = TNOW;
+            _lastCheckTime = TC_SteadyClock::seconds();
         }
         //累计本次发送数据(每5秒的数据累计到一起)
         _accumulateBufferSize += nowSendBufferSize;
 
-        if (TNOW - _lastCheckTime >= 5)
+        if (TC_SteadyClock::seconds() - _lastCheckTime >= 5)
         {
             //如果持续有积压, 则每5秒检查一次
-            _lastCheckTime = TNOW;
+            _lastCheckTime = TC_SteadyClock::seconds();
 
             //记录本次累计的数据<5秒内发送数据, 剩余未发送数据>
             _checkSend.push_back(make_pair(_accumulateBufferSize, lastLeftBufferSize));
@@ -1057,7 +1056,7 @@ int TC_EpollServer::Connection::checkFlow(TC_NetWorkBuffer& sendBuffer, size_t l
     {
         //无积压
         _accumulateBufferSize = 0;
-        _lastCheckTime  = TNOW;
+        _lastCheckTime  = TC_SteadyClock::seconds();
         _checkSend.clear();
     }
     return 0;
@@ -1124,7 +1123,7 @@ int TC_EpollServer::Connection::send(const shared_ptr<SendContext> &sc)
 //    LOG_CONSOLE_DEBUG << "buff size:" << buff->length() << ", message:" << _messages.size()  << endl;
 
     {
-        const time_t iTimeOutStamp = getTimeout() + TNOW;
+        const time_t iTimeOutStamp = getTimeout() + TC_SteadyClock::seconds();
         if (iTimeOutStamp - _iLastRefreshTime >= 1)
         {
             auto cl = _connList.lock();
@@ -1170,7 +1169,7 @@ TC_EpollServer::ConnectionList::ConnectionList(detail::LogInterface* logger)
 
 void TC_EpollServer::ConnectionList::init(uint32_t size, uint32_t iIndex)
 {
-    _lastTimeoutTime = TNOW;
+    _lastTimeoutTime = TC_SteadyClock::seconds();
 
     _total = size;
 
@@ -1339,7 +1338,7 @@ void TC_EpollServer::ConnectionList::delConnection(Connection *cPtr, bool bErase
 
 void TC_EpollServer::ConnectionList::checkTimeout()
 {
-    time_t iCurTime = TNOW;
+    time_t iCurTime = TC_SteadyClock::seconds();
 
     //至少1s才能检查一次
     if(iCurTime - _lastTimeoutTime < 1)
@@ -1426,7 +1425,8 @@ vector<TC_EpollServer::ConnStatus> TC_EpollServer::ConnectionList::getConnStatus
         {
             ConnStatus cs;
 
-            cs.iLastRefreshTime = _vConn[i].first->_iLastRefreshTime;
+            // ConnStatus is formatted as calendar time by Application.
+            cs.iLastRefreshTime = TNOW + (_vConn[i].first->_iLastRefreshTime - TC_SteadyClock::seconds());
             cs.ip               = _vConn[i].first->getIp();
             cs.port             = _vConn[i].first->getPort();
             cs.timeout          = _vConn[i].first->getTimeout();
@@ -1630,11 +1630,15 @@ void TC_EpollServer::BindAdapter::enableManualListen()
 
 void TC_EpollServer::BindAdapter::manualListen()
 {
-    if(!this->getSocket().isValid() && !_epollServer->isTerminate())
+    if(!_epollServer->isTerminate())
     {
         weak_ptr<BindAdapter> weakPtr = shared_from_this();
 
-        auto func = std::bind(&TC_EpollServer::listenCallback, _epollServer, weakPtr);
+        auto func = [weakPtr] {
+            auto adapter = weakPtr.lock();
+            if (adapter && !adapter->getSocket().isValid())
+                adapter->_epollServer->listenCallback(weakPtr);
+        };
 
         _epollServer->getEpoller()->asyncCallback(func);
     }
@@ -1642,11 +1646,15 @@ void TC_EpollServer::BindAdapter::manualListen()
 
 void TC_EpollServer::BindAdapter::cancelListen()
 {
-    if(this->getSocket().isValid() && !_epollServer->isTerminate())
+    if(!_epollServer->isTerminate())
     {
         weak_ptr<BindAdapter> weakPtr = shared_from_this();
 
-        auto func = std::bind(&TC_EpollServer::listenCallback, _epollServer, weakPtr);
+        auto func = [weakPtr] {
+            auto adapter = weakPtr.lock();
+            if (adapter && adapter->getSocket().isValid())
+                adapter->_epollServer->listenCallback(weakPtr);
+        };
 
         _epollServer->getEpoller()->asyncCallback(func);
     }
@@ -1812,7 +1820,7 @@ void TC_EpollServer::NetThread::addTcpConnection(TC_EpollServer::Connection *cPt
 
     cPtr->initialize(_epoller, uid, this);
 
-    _list->add(cPtr, cPtr->getTimeout() + TNOW);
+    _list->add(cPtr, cPtr->getTimeout() + TC_SteadyClock::seconds());
 
     cPtr->getBindAdapter()->increaseNowConnection();
 
@@ -1834,7 +1842,7 @@ void TC_EpollServer::NetThread::addUdpConnection(TC_EpollServer::Connection *cPt
     cPtr->setUdpRecvBuffer(_epollServer->getUdpRecvBufferSize());
     cPtr->setUdpSendBuffer(_epollServer->getUdpSendBufferSize());
 
-    _list->add(cPtr, cPtr->getTimeout() + TNOW);
+    _list->add(cPtr, cPtr->getTimeout() + TC_SteadyClock::seconds());
 
     cPtr->registerEvent(this);
 }
@@ -2185,6 +2193,8 @@ void TC_EpollServer::listenCallback(weak_ptr<BindAdapter> adapterPtr)
 
         _listeners.erase(bindFd);
 
+        // Deregister before close: another thread can immediately reuse the descriptor.
+        _epoller->releaseEpollInfo(adapter->getEpollInfo());
         adapter->getSocket().close();
 
         //通知线程关闭和BindAdapter相关的连接
@@ -2192,8 +2202,6 @@ void TC_EpollServer::listenCallback(weak_ptr<BindAdapter> adapterPtr)
         {
             nt->notifyCloseConnectionList(adapter);
         }
-
-        _epoller->releaseEpollInfo(adapter->getEpollInfo());
 
         adapter->getEpollInfo().reset();
 

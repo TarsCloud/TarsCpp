@@ -70,11 +70,13 @@ TEST_F(UtilTimerTest, testDelayTask1)
     timer.startTimer(1);
     shared_ptr<TestClass> tPtr = std::make_shared<TestClass>();
 
-    timer.postDelayed(100, std::bind(&TestClass::test2, tPtr.get(), std::placeholders::_1), 111);
-    TC_Common::msleep(106);
-	ASSERT_TRUE(tPtr->_data.size() == 1);
-
+    std::promise<void> completed;
+    auto done = completed.get_future();
+    timer.postDelayed(100, [tPtr, &completed]{ tPtr->test2(111); completed.set_value(); });
+    auto status = done.wait_for(std::chrono::seconds(2));
     timer.stopTimer();
+    ASSERT_EQ(std::future_status::ready, status);
+    ASSERT_EQ(1u, tPtr->_data.size());
 }
 
 TEST_F(UtilTimerTest, testDelayTask2)
@@ -86,11 +88,9 @@ TEST_F(UtilTimerTest, testDelayTask2)
 	uint64_t id2 = timer.postDelayed(100, std::bind(&TestClass::test2, tPtr.get(), std::placeholders::_1), 111);
 	TC_Common::msleep(5);
 
-	ASSERT_TRUE(tPtr->_data.size() == 0);
-
 	timer.erase(id2);
-
 	timer.stopTimer();
+	ASSERT_TRUE(tPtr->_data.empty());
 }
 
 TEST_F(UtilTimerTest, testRepeatTask)
@@ -279,4 +279,52 @@ TEST_F(UtilTimerTest, testDelayCount)
 	cout << timer.count() << endl;
 
 	timer.stopTimer();
+}
+
+namespace
+{
+class TimerProbe : public TC_Timer
+{
+public:
+    int64_t deadline(uint64_t id) const
+    {
+        return int64_t(_mapEvent.at(id)->_fireMillseconds & ~STEADY_TAG);
+    }
+
+    set<uint64_t> due(uint64_t wall, int64_t steady)
+    {
+        EVENT_SET result;
+        collectDueLocked(result, wall, steady);
+        return result;
+    }
+};
+}
+
+TEST_F(UtilTimerTest, WallJumpDoesNotExpireRelativeTimers)
+{
+    TimerProbe timer; // Drive the two clocks explicitly without a worker thread.
+    const uint64_t wall = TNOWMS;
+    const uint64_t once = timer.postDelayed(1000, [] {});
+    const uint64_t repeat = timer.postRepeated(2000, false, [] {});
+    const uint64_t absolute = timer.postAtTime(wall + 5000, [] {});
+    const uint64_t cron = timer.postCron("* * * * * *", [] {});
+    const auto first = timer.deadline(once);
+    const auto second = timer.deadline(repeat);
+    EXPECT_EQ((set<uint64_t>{absolute, cron}), timer.due(wall + 3600000, first - 1));
+    EXPECT_EQ((set<uint64_t>{once}), timer.due(wall - 3600000, first));
+    EXPECT_TRUE(timer.due(wall - 3600000, second - 1).empty());
+    EXPECT_EQ((set<uint64_t>{repeat}), timer.due(wall - 3600000, second));
+}
+
+TEST_F(UtilTimerTest, RollbackDoesNotBlockRelativeTasksBehindCalendarTasks)
+{
+    TimerProbe timer;
+    const uint64_t wall = TNOWMS;
+    const uint64_t absolute = timer.postAtTime(wall + 20, [] {});
+    const uint64_t cancelled = timer.postDelayed(10, [] {});
+    const uint64_t active = timer.postDelayed(100, [] {});
+    timer.erase(cancelled);
+    const auto deadline = timer.deadline(active);
+    EXPECT_EQ((set<uint64_t>{active}), timer.due(wall - 7200000, deadline));
+    EXPECT_EQ((set<uint64_t>{absolute}), timer.due(wall + 20, deadline + 1));
 }

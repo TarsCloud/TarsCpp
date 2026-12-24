@@ -37,6 +37,7 @@ TC_TimeProvider* TC_TimeProvider::getInstance()
 
 TC_TimeProvider::~TC_TimeProvider()
 {
+    terminate();
 }
 
 #if TARGET_PLATFORM_IOS || TARGET_PLATFORM_LINUX
@@ -99,11 +100,13 @@ void TC_TimeProvider::getNow(timeval *tv)
             {
                 continue;
             }
-            timeval snap_tv = _snap_tv;
+            // A sequence check cannot make concurrent plain reads legal.
+            timeval snap_tv;
+            snap_tv.tv_sec = _snap_sec.load();
+            snap_tv.tv_usec = _snap_usec.load();
             uint64_t snap_tsc = _snap_tsc;
             double snap_cycle = _snap_cpu_cycle;
-            std::atomic_thread_fence(std::memory_order_acquire);
-            uint64_t s2 = _seq.load(std::memory_order_relaxed);
+            uint64_t s2 = _seq.load();
             if (s1 == s2)
             {
                 if (snap_cycle > 0)
@@ -152,12 +155,12 @@ void TC_TimeProvider::run()
         setTsc(tt);
 
         uint64_t s = _seq.load(std::memory_order_relaxed);
-        _seq.store(s + 1, std::memory_order_relaxed);
-        std::atomic_thread_fence(std::memory_order_release);
-        _snap_tv = tt;
+        _seq.store(s + 1);
+        _snap_sec = tt.tv_sec;
+        _snap_usec = tt.tv_usec;
         _snap_tsc = _tsc[nextIdx];
         _snap_cpu_cycle = _cpu_cycle;
-        _seq.store(s + 2, std::memory_order_release);
+        _seq.store(s + 2);
         _now_sec.store(tt.tv_sec, std::memory_order_relaxed);
 
         _buf_idx = nextIdx;

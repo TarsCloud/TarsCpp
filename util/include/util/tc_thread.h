@@ -18,6 +18,9 @@
 #include <sys/types.h>
 #include <signal.h>
 #include <thread>
+#include <memory>
+#include <condition_variable>
+#include <atomic>
 #include "util/tc_platform.h"
 #include "util/tc_ex.h"
 #include "util/tc_monitor.h"
@@ -93,7 +96,10 @@ public:
 
 private:
 
-    std::thread *_th;
+    friend class TC_Thread;
+    struct Handle;
+    explicit TC_ThreadControl(const std::shared_ptr<Handle> &handle) : _handle(handle) {}
+    std::shared_ptr<Handle> _handle;
 };
 
 /**
@@ -184,14 +190,14 @@ public:
 	 *
 	 * @return std::thread::id 线程id
 	 */
-	std::thread::id id() { return _th->get_id(); }
+	std::thread::id id() { return getThreadControl().id(); }
 
 	/**
      * @brief  获取线程
 	 *
 	 * @return std::thread::id 线程id
 	 */
-    std::thread* getThread() { return _th; }
+    std::thread* getThread(); // borrowed until the next start
 
     /**
      * 协程模式下, 获取调度器, 非协程模式下则为NULL
@@ -239,7 +245,7 @@ protected:
     /**
      * 是否在运行
      */
-    bool            _running;
+    std::atomic<bool> _running;
 
     /**
      * 线程锁
@@ -247,7 +253,8 @@ protected:
     TC_ThreadLock   _lock;
 
     //当前线程
-    std::thread     *_th;
+    std::shared_ptr<TC_ThreadControl::Handle> _handle;
+    bool _starting = false;
 
     /**
      * 协程调度器

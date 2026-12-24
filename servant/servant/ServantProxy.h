@@ -1165,9 +1165,13 @@ public:
 
 	/**
 	 * 超时策略获取和设置
-	 * @return CheckTimeoutInfo&
+	 * @return CheckTimeoutInfo
 	 */
-	inline const CheckTimeoutInfo& tars_check_timeout_info() const { return _checkTimeoutInfo; }
+	CheckTimeoutInfo tars_check_timeout_info() const
+	{
+		TC_LockT<TC_ThreadMutex> lock(*this);
+		return _checkTimeoutInfo;
+	}
 
     /**
      * 普通协议同步远程调用

@@ -216,6 +216,7 @@ void Communicator::initialize()
 {
     TC_LockT<TC_ThreadRecMutex> lock(_recMutex);
 
+    if (_terminating) throw TarsCommunicatorException("communicator terminating");
     //两次保护
     if (_initialized)
         return;
@@ -335,7 +336,10 @@ void Communicator::initialize()
         _asyncThreadNum = MAX_CLIENT_ASYNCTHREAD_NUM;
     }
 
-    _schedCommunicatorEpoll.resize(MAX_CLIENT_NOTIFYEVENT_NUM);
+    {
+        std::lock_guard<std::mutex> lock(_schedMutex);
+        _schedCommunicatorEpoll.resize(MAX_CLIENT_NOTIFYEVENT_NUM);
+    }
 
 	bool merge = TC_Common::strto<bool>(getProperty("mergenetasync", "0"));
 
@@ -362,7 +366,11 @@ void Communicator::initialize()
 
     for (size_t i = 0; i < clientThreadNum; ++i)
     {
-		_communicatorEpoll.push_back(std::make_shared<CommunicatorEpoll>(this, -1, i == 0));
+		auto network = std::make_shared<CommunicatorEpoll>(this, -1, i == 0);
+        {
+            std::lock_guard<std::mutex> lock(_schedMutex);
+            _communicatorEpoll.push_back(network);
+        }
 
 		//以协程模式启动
 		_communicatorEpoll.back()->setThreadName("communicator-epoll-" + TC_Common::tostr(i));
@@ -473,24 +481,23 @@ string Communicator::getProperty(const string& name, const string& dft/* = ""*/)
 
 vector<shared_ptr<CommunicatorEpoll>> Communicator::getAllCommunicatorEpoll()
 {
-	vector<shared_ptr<CommunicatorEpoll>> communicatorEpolls = _communicatorEpoll;
-
-	forEachSchedCommunicatorEpoll([&](const shared_ptr<CommunicatorEpoll> &c){
-		communicatorEpolls.push_back(c);
-	});
-
-	return communicatorEpolls;
+    std::lock_guard<std::mutex> lock(_schedMutex);
+    auto result = _communicatorEpoll;
+    for (const auto &ce : _schedCommunicatorEpoll)
+        if (ce) result.push_back(ce);
+    return result;
 }
 
 void Communicator::forEachSchedCommunicatorEpoll(const std::function<void(const shared_ptr<CommunicatorEpoll> &)>& func)
 {
-	for(const auto& it : _schedCommunicatorEpoll)
-	{
-        if(it)
-        {
-            func(it);
-        }
-	}
+	vector<shared_ptr<CommunicatorEpoll>> snapshot;
+    {
+        std::lock_guard<std::mutex> lock(_schedMutex);
+        for (const auto &ce : _schedCommunicatorEpoll)
+            if (ce) snapshot.push_back(ce);
+    }
+    for (const auto &ce : snapshot)
+        func(ce);
 }
 
 shared_ptr<CommunicatorEpoll> Communicator::createSchedCommunicatorEpoll(size_t netThreadSeq,  const shared_ptr<ReqInfoQueue> &reqInfoQueue)
@@ -503,18 +510,30 @@ shared_ptr<CommunicatorEpoll> Communicator::createSchedCommunicatorEpoll(size_t 
 
 	communicatorEpoll->initNotify(netThreadSeq, reqInfoQueue);
 
-    _schedCommunicatorEpoll[netThreadSeq] = communicatorEpoll;
-
-	return communicatorEpoll;
+    shared_ptr<CommunicatorEpoll> previous;
+    {
+        std::lock_guard<std::mutex> lock(_schedMutex);
+        if (!_terminating)
+        {
+            previous.swap(_schedCommunicatorEpoll[netThreadSeq]);
+            _schedCommunicatorEpoll[netThreadSeq] = communicatorEpoll;
+            return communicatorEpoll;
+        }
+    }
+    communicatorEpoll->terminate();
+    throw TarsCommunicatorException("communicator terminating");
 }
 
 void Communicator::eraseSchedCommunicatorEpoll(size_t netThreadSeq)
 {
     assert(netThreadSeq < MAX_CLIENT_NOTIFYEVENT_NUM);
 
-    shared_ptr<CommunicatorEpoll> ce = _schedCommunicatorEpoll[netThreadSeq];
-
-    _schedCommunicatorEpoll[netThreadSeq].reset();
+    shared_ptr<CommunicatorEpoll> ce;
+    {
+        std::lock_guard<std::mutex> lock(_schedMutex);
+        if (netThreadSeq < _schedCommunicatorEpoll.size())
+            ce.swap(_schedCommunicatorEpoll[netThreadSeq]);
+    }
 
 	if(ce)
 	{
@@ -612,13 +631,11 @@ string Communicator::getResourcesInfo()
 void Communicator::terminate()
 {
     {
-        if (_terminating)
-            return;
-
         TC_LockT<TC_ThreadRecMutex> lock(_recMutex);
-
-        _terminating = true;
-
+        if (_terminating.exchange(true)) return;
+    }
+    // Never wait for a network or reporting thread under _recMutex.
+    {
         if (_sigId != 0)
         {
             TC_Port::unregisterCtrlC(_sigId);
@@ -704,10 +721,11 @@ void Communicator::terminate()
             _servantProxyFactory = NULL; 
         }
 
-		_communicatorEpoll.clear();
-        for(auto it : _schedCommunicatorEpoll)
+        vector<shared_ptr<CommunicatorEpoll>> networks, retired;
         {
-            it.reset();
+            std::lock_guard<std::mutex> lock(_schedMutex);
+            networks.swap(_communicatorEpoll);
+            retired.swap(_schedCommunicatorEpoll);
         }
 
     }

@@ -182,7 +182,7 @@ void AdapterProxy::onCloseCallback(TC_Transceiver* trans, TC_Transceiver::CloseR
         return;
     }
 
-    _objectProxy->getCommunicatorEpoll()->reConnect(TNOWMS + millisecond, this);
+    _objectProxy->getCommunicatorEpoll()->reConnect(TC_SteadyClock::ms() + millisecond, this);
     TLOGERROR("[trans close:" << _objectProxy->name() << "," << trans->getConnectEndpoint().toString() << ", reconnect:" << millisecond << " ms]" << endl);
 }
 
@@ -420,7 +420,7 @@ int AdapterProxy::invoke_connection_serial(ReqMessage * msg)
 
 			_requestMsg = msg;
 
-			bool bFlag = _timeoutQueue->push(msg, msg->request.iRequestId, msg->request.iTimeout + msg->iBeginTime);
+			bool bFlag = _timeoutQueue->pushSteady(msg, msg->request.iRequestId, msg->request.iTimeout + msg->beginSteadyMs);
 			if (!bFlag)
 			{
 				TLOGERROR("[AdapterProxy::invoke_connection_serial fail1 : insert timeout queue fail,queue size:" << _timeoutQueue->size() << ",id: " << msg->request.iRequestId << "," << _objectProxy->name() << ", " << _trans->getConnectionString() << "]" << endl);
@@ -451,7 +451,7 @@ int AdapterProxy::invoke_connection_serial(ReqMessage * msg)
 	TLOGTARS("[AdapterProxy::invoke_connection_serial push (no send) " << _objectProxy->name() << ", " << _trans->getConnectionString() << ",id " << msg->request.iRequestId << ", " << _requestMsg << endl);
 
 	//数据没有发送
-	bool bFlag = _timeoutQueue->push(msg, msg->request.iRequestId, msg->request.iTimeout + msg->iBeginTime, false);
+	bool bFlag = _timeoutQueue->pushSteady(msg, msg->request.iRequestId, msg->request.iTimeout + msg->beginSteadyMs, false);
 	if (!bFlag)
 	{
 		TLOGERROR("[AdapterProxy::invoke_connection_serial fail2 : insert timeout queue fail,queue size:" << _timeoutQueue->size() << ", id: " << msg->request.iRequestId << ", " << _objectProxy->name() << ", " << _trans->getConnectionString() << "]" << endl);
@@ -490,7 +490,7 @@ int AdapterProxy::invoke_connection_parallel(ReqMessage * msg)
 				return 0;
 			}
 
-			bool bFlag = _timeoutQueue->push(msg, msg->request.iRequestId, msg->request.iTimeout + msg->iBeginTime);
+			bool bFlag = _timeoutQueue->pushSteady(msg, msg->request.iRequestId, msg->request.iTimeout + msg->beginSteadyMs);
 			if (!bFlag)
 			{
 				TLOGERROR("[AdapterProxy::invoke_connection_parallel fail1 : insert timeout queue fail,queue size:" << _timeoutQueue->size() << ",id: " << msg->request.iRequestId << "," << _objectProxy->name() << ", " << _trans->getConnectionString() << "]" << endl);
@@ -519,7 +519,7 @@ int AdapterProxy::invoke_connection_parallel(ReqMessage * msg)
 	TLOGTARS("[AdapterProxy::invoke_connection_parallel push (no send) " << _objectProxy->name() << ", " << _trans->getConnectionString() << ",id " << msg->request.iRequestId << endl);
 
 	//之前还没有数据没发送 或者 请求发送失败了, 进队列
-	bool bFlag = _timeoutQueue->push(msg, msg->request.iRequestId, msg->request.iTimeout + msg->iBeginTime, false);
+	bool bFlag = _timeoutQueue->pushSteady(msg, msg->request.iRequestId, msg->request.iTimeout + msg->beginSteadyMs, false);
 	if (!bFlag)
 	{
 		TLOGERROR("[AdapterProxy::invoke_connection_parallel fail2 : insert timeout queue fail,queue size:" << _timeoutQueue->size() << ", id: " << msg->request.iRequestId << ", " << _objectProxy->name() << ", " << _trans->getConnectionString() << "]" << endl);
@@ -692,9 +692,9 @@ void AdapterProxy::finishInvoke(bool bFail)
 {
     TLOGTARS("[AdapterProxy::finishInvoke(bool), " << _objectProxy->name() << ", " << _trans->getConnectionString() << "," << bFail << "]" << endl);
 
-    time_t now = TNOW;
+    time_t now = TC_SteadyClock::seconds();
 
-    const CheckTimeoutInfo& info = _objectProxy->getRootServantProxy()->tars_check_timeout_info();
+    const CheckTimeoutInfo info = _objectProxy->getRootServantProxy()->tars_check_timeout_info();
 
     //处于异常状态 已经屏蔽
     if (!_activeStatus)
@@ -801,15 +801,15 @@ void AdapterProxy::finishInvoke(bool bFail)
 void AdapterProxy::resetRetryTime(bool next)
 {
 	if(next) {
-		_nextRetryTime = TNOW + _objectProxy->getRootServantProxy()->tars_check_timeout_info().tryTimeInterval;
+		_nextRetryTime = TC_SteadyClock::seconds() + _objectProxy->getRootServantProxy()->tars_check_timeout_info().tryTimeInterval;
 	}else {
-		_nextRetryTime = TNOW;
+		_nextRetryTime = TC_SteadyClock::seconds();
 	}
 }
 
 bool AdapterProxy::checkActive(bool connecting)
 {
-    time_t now = TNOW;
+    time_t now = TC_SteadyClock::seconds();
 
     TLOGTARS("[AdapterProxy::checkActive,"
                 << _objectProxy->name() << "," << _trans->getConnectionString() << ","
@@ -1025,6 +1025,9 @@ void AdapterProxy::finishInvoke(ReqMessage * msg)
     }
 
 
+    // 在网络线程保存地址，回调执行时 adapter 可能已经释放。
+    msg->data._szHost = endpoint().desc();
+
     //同步调用，唤醒ServantProxy线程
     if (msg->eType == ReqMessage::SYNC_CALL)
     {
@@ -1151,7 +1154,7 @@ void AdapterProxy::doKeepAlive()
         return;
     }
 
-    time_t now = TNOW;
+    time_t now = TC_SteadyClock::seconds();
     if (now < _nextKeepAliveTime)
     {
         return;
@@ -1185,6 +1188,7 @@ void AdapterProxy::doKeepAlive()
         msg->response->iRet = TARSSERVERUNKNOWNERR;
 
         //调用发起时间
+        msg->beginSteadyMs = TC_SteadyClock::ms();
         msg->iBeginTime = TNOWMS;
         msg->pObjectProxy = _objectProxy;
 
@@ -1272,7 +1276,7 @@ void AdapterProxy::stat(ReqMessage * msg)
     if(msg->eStatus == ReqMessage::REQ_RSP && TARSSERVERSUCCESS == msg->response->iRet)
     {
         body.count = 1;
-		int64_t sptime = (msg->iEndTime >= msg->iBeginTime) ? (msg->iEndTime - msg->iBeginTime) : 10000;
+		int64_t sptime = TC_SteadyClock::ms() - msg->beginSteadyMs;
 
         body.totalRspTime = body.minRspTime = body.maxRspTime = sptime;
     }

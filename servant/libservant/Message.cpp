@@ -20,6 +20,7 @@ void ReqMessage::init(CallType eCallType, ServantProxy *prx)
 	sReqData       = std::make_shared<TC_NetWorkBuffer::Buffer>();
 	pMonitor       = NULL;
 
+	beginSteadyMs  = TC_SteadyClock::ms();
 	iBeginTime     = TNOWMS;
 	iEndTime       = 0;
 	adapter        = NULL;
@@ -43,17 +44,15 @@ ReqMessage::~ReqMessage()
 }
 
 /////////////////////////////////////////////////////////////////////////////
-void ReqMonitor::wait()
+bool ReqMonitor::wait()
 {
-	if(!bMonitorFin)
-	{
-		std::unique_lock<std::mutex> lock(mutex);
-		if (!bMonitorFin)
-		{
-			cond.wait(lock, [&]
-					  { return bMonitorFin || msg->proxy->tars_communicator()->isTerminating(); });
-		}
-	}
+    // Even when notify() wins the race, acquire the mutex before reading
+    // the response or destroying the request and its condition variable.
+    std::unique_lock<std::mutex> lock(mutex);
+    cond.wait(lock, [&] {
+        return bMonitorFin || msg->proxy->tars_communicator()->isTerminating();
+    });
+    return bMonitorFin;
 }
 
 void ReqMonitor::notify()

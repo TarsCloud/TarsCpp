@@ -146,7 +146,7 @@ TEST_F(UtilEpollTest, notify)
 	TC_Socket fd;
 	fd.createSocket(SOCK_DGRAM, AF_INET);
 
-	bool idle = false;
+	std::atomic<bool> idle{false};
 
 	epoller.idle([&]{
 		idle = true;
@@ -159,7 +159,7 @@ TEST_F(UtilEpollTest, notify)
 
 		TC_Common::msleep(5);
 
-		ASSERT_TRUE(idle);
+		EXPECT_TRUE(idle.load());
 
 		epoller.terminate();
 	});
@@ -198,18 +198,18 @@ TEST_F(UtilEpollTest, testEpollTimer)
 		TC_Common::msleep(1120);
 		epoller.terminate();
 
-		ASSERT_TRUE(tPtr->_data.size() >= 10);
-		ASSERT_TRUE(tPtr->_data.size() <= 11);
-
-		for(int i = 0; i < 9; i++) {
-
-			//注意毫秒的精度问题
-			ASSERT_TRUE(fabs(tPtr->_data[i+1].first - tPtr->_data[i].first) <= 120);
-		}
 	});
 
 	epoller.loop(200);
 	start.join();
+	ASSERT_TRUE(tPtr->_data.size() >= 10);
+	ASSERT_TRUE(tPtr->_data.size() <= 11);
+
+	for(int i = 0; i < 9; i++) {
+
+		//注意毫秒的精度问题
+		ASSERT_TRUE(fabs(tPtr->_data[i+1].first - tPtr->_data[i].first) <= 120);
+	}
 }
 
 
@@ -223,9 +223,8 @@ TEST_F(UtilEpollTest, testDelayTask)
 	timer.postDelayed(100, std::bind(&EpollClass::test, tPtr.get()));
 	timer.postDelayed(200, std::bind(&EpollClass::test, tPtr.get()));
 	TC_Common::msleep(306);
-	ASSERT_TRUE(tPtr->_data.size() == 3);
-
 	timer.stopTimer();
+	ASSERT_TRUE(tPtr->_data.size() == 3);
 }
 
 TEST_F(UtilEpollTest, testSharePtr)
@@ -237,10 +236,8 @@ TEST_F(UtilEpollTest, testSharePtr)
 	timer.postDelayed(50, std::bind(&EpollClass::test, tPtr));
 	TC_Common::msleep(306);
 
-	LOG_CONSOLE_DEBUG << tPtr->_data.size() << endl;
-	ASSERT_TRUE(tPtr->_data.size() == 1);
-
 	timer.stopTimer();
+	ASSERT_TRUE(tPtr->_data.size() == 1);
 }
 
 
@@ -289,11 +286,11 @@ TEST_F(UtilEpollTest, testEpollAsyncCallback)
 
 		epoller.terminate();
 
-		ASSERT_TRUE(tPtr->_data.size() == 1);
 
 	});
 
 	epoller.loop(200);
 
 	start.join();
+	ASSERT_TRUE(tPtr->_data.size() == 1);
 }

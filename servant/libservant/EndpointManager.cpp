@@ -431,7 +431,7 @@ void QueryEpBase::refreshReg(GetEndpointType type, const string & sName)
         return;
     }
 
-    int64_t iNow = TNOWMS;
+    int64_t iNow = TC_SteadyClock::ms();
     //正在请求状态 而且请求超时了，或者第一次
     if(_requestRegistry && _requestTimeout < iNow)
     {
@@ -586,7 +586,7 @@ void QueryEpBase::doEndpoints(const vector<EndpointF>& activeEp, const vector<En
     _failTimes = 0;
     _requestRegistry = false;
 
-    int64_t iNow = TNOWMS;
+    int64_t iNow = TC_SteadyClock::ms();
 
     //有返回成功的结点，按照正常的频率
     //如果返回空列表或者返回失败 2s去刷新一次
@@ -702,7 +702,7 @@ void QueryEpBase::doEndpointsExp(int iRet)
     _failTimes++;
     _requestRegistry = false;
 
-    int64_t iNow = TNOWMS;
+    int64_t iNow = TC_SteadyClock::ms();
 
     //频率控制获取主控失败 2秒钟再更新
     _refreshTime = iNow + _failInterval;
@@ -816,6 +816,8 @@ void EndpointManager::onUpdateOutter()
     {
 		shared_ptr<OutterUpdate> outterUpdate = _outterUpdate;
 
+        // An idle network thread may consume the update after it has already expired.
+        _refreshTime = outterUpdate->receivedAtMs + _refreshInterval;
         updateEndpoints(outterUpdate->active, outterUpdate->inactive);
 
 		_valid = true;
@@ -829,11 +831,9 @@ void EndpointManager::updateEndpointsOutter(const set<EndpointInfo> & active, co
 //	LOG_CONSOLE_DEBUG << this->_objectProxy << ", " << active.begin()->desc() << endl;
 	//创新新对象, 避免线程冲突
     shared_ptr<OutterUpdate> outterUpdate = std::make_shared<OutterUpdate>();
+	outterUpdate->receivedAtMs = TC_SteadyClock::ms();
 	outterUpdate->active    = active;
 	outterUpdate->inactive  = inactive;
-
-    //更新时间
-	_refreshTime = TNOWMS + _refreshInterval;
 
     lock_guard<mutex> l(_outterLocker);
 	_outterUpdate = outterUpdate;
@@ -937,11 +937,15 @@ void EndpointManager::updateEndpoints(const set<EndpointInfo> & active, const se
 	_update = true;
 }
 
-void EndpointManager::notifyEndpoints(const set<EndpointInfo> & active,const set<EndpointInfo> & inactive,bool bNotify)
+void EndpointManager::notifyEndpoints(const set<EndpointInfo> & active,const set<EndpointInfo> & inactive,bool bSync)
 {
-	updateEndpoints(active, inactive);
-	//丢给外层统一做
-    _objectProxy->onNotifyEndpoints(active, inactive);
+    updateEndpoints(active, inactive);
+    // Cached and direct endpoints initialize this proxy only. Broadcasting cached
+    // data as a fresh registry response would defer the first registry query.
+    if (!bSync)
+    {
+        _objectProxy->onNotifyEndpoints(active, inactive);
+    }
 }
 
 void EndpointManager::doNotify()
@@ -1667,7 +1671,7 @@ AdapterProxy* EndpointManager::getWeightedForNormal(bool bStaticWeighted)
         return NULL;
     }
 
-    int64_t iNow = TNOW;
+    int64_t iNow = TC_SteadyClock::seconds();
     if(_lastBuildWeightTime <= iNow)
     {
         updateProxyWeighted();

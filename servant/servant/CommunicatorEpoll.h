@@ -15,6 +15,7 @@
  */
 #pragma once
 
+#include <atomic>
 #include "util/tc_thread.h"
 #include "util/tc_thread_mutex.h"
 #include "util/tc_epoller.h"
@@ -417,7 +418,7 @@ protected:
     /*
      *保存已经创建obj的数量
      */
-    size_t                      _objNum = 0;
+    std::atomic<size_t> _objNum{0};
 
     /*
      * 网络线程的id号

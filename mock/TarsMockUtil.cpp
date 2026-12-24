@@ -21,6 +21,7 @@ void TarsMockUtil::startFramework()
 void TarsMockUtil::stopFramework()
 {
     _fs->terminate();
+    _fs->join();
 }
 
 std::shared_ptr<FrameworkServer> TarsMockUtil::getFrameworkServer()

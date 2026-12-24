@@ -31,6 +31,9 @@ ServantProxyFactory::~ServantProxyFactory()
 
 ServantPrx::element_type* ServantProxyFactory::getServantProxy(const string& name,const string& setName, bool rootServant)
 {
+    // initialize() already holds the communicator lock when it creates
+    // reporting proxies. Proxy construction also reads communicator properties.
+    TC_LockT<TC_ThreadRecMutex> communicatorLock(_comm->_recMutex);
     TC_LockT<TC_ThreadRecMutex> lock(*this);
 
     string tmpObjName = name + ":" + setName;
@@ -58,6 +61,9 @@ ServantPrx::element_type* ServantProxyFactory::getServantProxy(const string& nam
 }
 ServantProxy* ServantProxyFactory::setServantProxy(ServantProxy * proxy,const string& name,const string& setName, bool rootServant)
 {
+    // initialize() already holds the communicator lock when it creates
+    // reporting proxies. Proxy construction also reads communicator properties.
+    TC_LockT<TC_ThreadRecMutex> communicatorLock(_comm->_recMutex);
     TC_LockT<TC_ThreadRecMutex> lock(*this);
     
     string tmpObjName = name + ":" + setName;

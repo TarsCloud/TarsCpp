@@ -491,12 +491,12 @@ protected:
     /**
      * 是否初始化
      */
-    bool  _initialized;
+    std::atomic<bool> _initialized;
 
     /**
      * 停止标志
      */
-    bool  _terminating;
+    std::atomic<bool> _terminating;
 
     /**
      * 通信器用到的rec锁
@@ -531,6 +531,7 @@ protected:
     /**
      * 私有网络线程, 会动态变化
      */
+    std::mutex _schedMutex;
     vector<shared_ptr<CommunicatorEpoll>>	_schedCommunicatorEpoll;        //MAX_CLIENT_NOTIFYEVENT_NUM
 
     /**
@@ -596,7 +597,7 @@ protected:
     /*
      * 分发给异步线程的索引seq
      */
-    size_t                 _asyncSeq = 0;
+    std::atomic<size_t>    _asyncSeq{0};
 
     /**
      * 注册事件
