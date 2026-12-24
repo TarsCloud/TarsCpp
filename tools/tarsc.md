@@ -1,27 +1,73 @@
-# TarsCpp with the unified compiler (preview)
+# Building TarsCpp with tarsc
 
-Run from TarsCpp. On Windows install with `.\scripts\install-tarsc.ps1`.
+[Tool reference](README.md)
+
+## Install the host compiler
+
+Run the Bash or PowerShell block from the TarsCpp source root before configuring CMake. The installer selects the host package from `tarsc.lock`, downloads it from CNB Maven by default and checks the SHA-256 of both the ZIP and the executable. Resolution only looks up a verified local binary. The commands add its directory to PATH for this terminal.
 
 ```bash
 set -e
-unset TARSC_EXECUTABLE TARSC_BIN
 sh scripts/install-tarsc.sh
+TARSC_EXECUTABLE="$(sh scripts/install-tarsc.sh --resolve)"
+export TARSC_EXECUTABLE
+export PATH="$(dirname "$TARSC_EXECUTABLE"):$PATH"
+tarsc --version
 cmake -P cmake/CheckTarsc.cmake
-cmake -S . -B build-tarsc \
-  -DONLY_LIB=OFF -DTARS_SSL=OFF -DTARS_MYSQL=OFF -DTARS_GZIP=OFF
-cmake --build build-tarsc --target QuickStartDemoClient ProxyServerClient FRAMEWORK-PROTOCOL --parallel 3
 ```
 
-## Compatibility and rollback
+```powershell
+$ErrorActionPreference = "Stop"
+.\scripts\install-tarsc.ps1
+$env:TARSC_EXECUTABLE = .\scripts\install-tarsc.ps1 -Resolve
+if (!$env:TARSC_EXECUTABLE) { throw "Cannot resolve tarsc" }
+$env:Path = "$(Split-Path $env:TARSC_EXECUTABLE);$env:Path"
+tarsc --version
+cmake -P cmake/CheckTarsc.cmake
+```
 
-- The `tars2cpp` target remains available. The default is the verified host executable. The legacy `TARSC_BIN` variable is accepted. Conflicting overrides or invalid paths fail configuration.
-- `tars2cpp --with-tars --header=servant --include=idl --dir=gen QueryF.tars` maps to `"$TARSC_EXECUTABLE" --compat=tars2cpp --with-tars --header=servant --include=idl --dir=gen QueryF.tars` in the same directory. The header prefix adds `servant/` to dependency includes. The include option locates IDLs.
-- CMake uses `--dependency_out` for transitive inputs. Changing EndpointF.tars regenerates QueryF.h. Older Makefile generators watch IDLs under the declared roots.
-- Native installs retain `tools/tars2cpp`. After relocating an SDK, include `makefile/tars-tools.cmake` from the new prefix and reconfigure. For cross builds, select a host executable explicitly. It is excluded from the target SDK.
-- Unset overrides to search PATH and the shared cache. To roll back, restore the old release. With a preview SDK, pass `-DTARS2CPP=/absolute/path/to/legacy/tars2cpp` to use an older tool. See [native compatibility tools](README.md) for the packaged protoc sources.
+For offline installation or an HTTP 404, obtain the matching ZIP and name it according to the host entry’s `file` field in the lock. Append `--assets /path/to/packages` or `-Assets C:\packages` to the install command. The shared cache defaults to `~/.tars/versions`. Set `TARSC_CACHE_DIR` to change it. An explicit `TARSC_EXECUTABLE` must be an absolute path to a binary that passes lock verification.
 
-Tests cover callbacks, promises, coroutine callbacks and C++ examples. Validate project-specific tracing, flags and binary compatibility before switching production builds.
+## Verify the SDK build
 
-For temporary SDK tests on macOS and Linux, stage component installs with `DESTDIR`. Legacy TarsProtocol also writes to `~/tarsproto/protocol` or `/home/tarsproto/protocol` outside the installation prefix.
+Enable examples and disable optional dependencies for this check. When cross-compiling, set `TARSC_EXECUTABLE` to a binary that runs on the build host. Host tools are excluded from the target SDK.
 
-From P5, native builds configured with tarsc also install tools/tars2node. Run `tars2node --client Hello.tars` to generate HelloProxy.js. Cross builds omit the host executable.
+```sh
+cmake -S . -B build-tarsc -DONLY_LIB=OFF -DTARS_MYSQL=OFF -DTARS_SSL=OFF -DTARS_GZIP=OFF
+cmake --build build-tarsc --config Release --parallel 3 --target QuickStartDemoClient ProxyServerClient FRAMEWORK-PROTOCOL
+```
+
+## Generate C++ headers
+
+Run `tarsc --cpp_out=gen Hello.tars` in the directory containing `Hello.tars`. Add `gen` to the include paths of both the client and the server. For an IDL with an interface, `Hello.h` provides the proxy, callbacks and service base class.
+
+If `Hello.tars` imports shared models with `#include "Types.tars"`, list both inputs from the project root.
+
+```cpp
+// idl/Types.tars
+module Demo {
+    struct User { 0 require long id; };
+};
+```
+
+```cpp
+// idl/Hello.tars
+#include "Types.tars"
+module Demo {
+    interface Hello {
+        int find(routekey long id, out User user);
+    };
+};
+```
+
+```sh
+tarsc -I idl --cpp_out=gen/shared idl/Types.tars idl/Hello.tars
+```
+
+The outputs are `gen/shared/Types.h` and `gen/shared/Hello.h`. The `-I` flag locates IDLs. Adding `--cpp_opt=header=servant` produces an include such as `#include "servant/Types.h"`. Arrange the headers under that prefix. Give each IDL a distinct header name.
+
+TarsCpp tracks transitive inputs with `--dependency_out` for Ninja, Makefiles with CMake 3.20+, and Visual Studio or Xcode with CMake 3.21+. Other combinations scan the declared IDL directories. In custom build rules, track imported IDLs as dependencies and declare how to generate each required header.
+
+## Route keys and request dyeing
+
+For `int find(routekey long id, out User user);`, synchronous, asynchronous, Promise and coroutine proxies convert `id` to a string and store it in the request status under `STATUS_GRID_KEY`. After changing a route key, regenerate the headers, rebuild clients and check the server’s dyeing configuration.

@@ -1,14 +1,13 @@
 Tars整体介绍文档请阅读: https://tarscloud.gitbook.io/
 
-> [TarsCpp 使用统一编译器（预览）](tools/tarsc.zh.md)
-
+> [使用 tarsc 构建 TarsCpp](tools/tarsc.zh.md)
 
 该工程是Tars RPC框架C++语言的源代码
 
 目录名称 |功能
 ------------------|----------------
 [servant](https://github.com/TarsCloud/TarsCpp/tree/master/servant)      |C++语言框架rpc的源码实现
-[tools](https://github.com/TarsCloud/TarsCpp/tree/master/tools)        |C++语言框架IDL工具的源码实现
+[tools](https://github.com/TarsCloud/TarsCpp/tree/master/tools)        |宿主机 tarsc 接入和可选的 Protobuf 插件
 [util](https://github.com/TarsCloud/TarsCpp/tree/master/util)          |C++语言框架基础工具库的源码实现
 [examples](https://github.com/TarsCloud/TarsCpp/tree/master/examples)     |C++语言框架的示例代码，包括：快速入门示例、promise编程入门示例、压测程序示例
 [unittest](https://github.com/TarsCloud/tars-unittest/tree/master)      |tars cpp rpc框架的单元测试用例，基于GoogleTest开发；可以使用命令'git submodule init unittest;git submodule update'作为git子模块下载
@@ -21,9 +20,9 @@ Tars整体介绍文档请阅读: https://tarscloud.gitbook.io/
 软件 |软件要求
 ------|--------
 linux内核版本:      |	2.6.18及以上版本
-gcc版本:          	|   4.1.2及以上版本、glibc-devel
+gcc版本:          	|   支持 C++11，需安装 glibc-devel。默认启用 MySQL 时使用 GCC 11+
 tarsc | 使用 tarsc.lock 锁定的宿主机编译器，见 [安装指南](tools/tarsc.zh.md)
-cmake版本：       	|   3.2及以上版本
+cmake版本：       	|   最低 3.16，默认构建建议 3.19+
 MySQL C API | 26.10.0.1（Innovation）
 
 [在 Windows、Linux 和 macOS 上验证 MySQL 客户端](scripts/README.md)
@@ -32,22 +31,23 @@ MySQL C API | 26.10.0.1（Innovation）
 
 升级后请使用新版头文件和静态库重新编译应用。TC_Mysql 使用客户端默认策略，优先尝试 TLS，允许回退到未加密连接。MySQL 及第三方组件的许可条款见源码包中的 LICENSE。
 
-编译和安装
-```
+### 安装 IDL 编译器
+
+首次配置 CMake 前执行 `sh scripts/install-tarsc.sh`，Windows PowerShell 执行 `.\scripts\install-tarsc.ps1`。脚本按 `tarsc.lock` 校验并安装当前主机的编译器。各项目共享 `~/.tars/versions` 或 `TARSC_CACHE_DIR`。离线时追加 `--assets 目录`（PowerShell 用 `-Assets 目录`），提供同批 ZIP。
+
+### 编译和安装
+
+```bash
 git clone https://github.com/TarsCloud/TarsCpp.git --recursive
 cd TarsCpp
-cmake .
-make
-make install
+sh scripts/install-tarsc.sh
+cmake -P cmake/CheckTarsc.cmake
+cmake -S . -B build
+cmake --build build --parallel 4
+cmake --install build
 ```
 
 详细安装参见[案例文档](https://tarscloud.github.io/TarsDocs/)
-
-
-### 安装 IDL 编译器
-
-首次生成代码前执行 `sh scripts/install-tarsc.sh`，Windows PowerShell 执行 `.\scripts\install-tarsc.ps1`。脚本按 `tarsc.lock` 校验并安装当前主机的编译器。各项目共享 `~/.tars/versions` 或 `TARSC_CACHE_DIR`。离线时追加 `--assets 目录`（PowerShell 用 `-Assets 目录`），提供同批 ZIP。
-
 
 ## TARS v1 Push Callback
 

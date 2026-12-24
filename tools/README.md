@@ -1,19 +1,15 @@
 # TarsCpp code generation tools
 
-[Unified compiler guide](tarsc.md)
+Follow the [TarsCpp build guide](tarsc.md) to install the pinned host compiler and set PATH. Run these commands in the directory containing `Hello.tars`.
 
-All Tars IDL tools use the pinned host tarsc. CMake builds and installs the legacy aliases. Only TARS_PROTOBUF builds unpack the optional pb2tarscpp plugin.
+```bash
+tarsc --cpp_out=gen --manifest_out=gen/files.json Hello.tars
+tarsc --cpp_out=os=true:models Hello.tars
+tarsc --descriptor_set_out=hello.json --include_imports Hello.tars
+```
 
-The SDK no longer ships libtarsparse or its headers. Remove -ltarsparse from external Makefiles. Projects calling the parser API should keep their previous SDK until they migrate to tarsc generation or descriptors. Use fresh build and install directories to avoid stale files.
+The first command writes `gen/Hello.h` and a file manifest. The second generates types only for applications that need codecs. The third exports a JSON descriptor set including imported definitions.
 
-| Legacy command | Scope |
-| --- | --- |
-| `tars2c --dir=gen Sample.tars` | Go `tarsc --c_out=gen Sample.tars` emits Sample.c and Sample.h for Tars_c.h and Tars_c.c. Supports --header, --include and --check-default=false |
-| `tars2android --dir=gen Sample.tars` | Go tarsc emits Android Java structs, enums, constants and TUP codecs under prx.Demo. Keep an older SDK for Android RPC |
-| `tars2case --json Sample.tars` or `tars2case --web Sample.tars` | Alias for `tarsc case` (benchmark, JSON and Web output) |
-| `tarsmerge --out=merged.tars Box.tars` | P10 uses `tarsc merge --out=merged.tars Box.tars` with the same command alias |
-| `tars2cs` and `tars2oc` | Go tarsc generates per-type codecs for Tup.Tars and TarsObjectV2.h respectively. Both omit RPC |
-| `tools/tars2php` | The old C++ tool and pure PHP runtime were removed. Both Composer and standalone output use phptars `TARS_Struct`. Standalone files include the interface and proxy. Set the servant name in the client configuration |
-| `pb2tarscpp` | Protobuf plugin for existing .proto workflows |
-| `tars2cpp`, `tars2node` | Unified compiler aliases |
-| `tools/tars2python` | The C++ generator was removed. The Python wheel still provides `tars2py` and `tars2python` for tars.kernel. Keep an older SDK for tars.__rpc or --base-package |
+Use `tarsc case --json Hello.tars` or `tarsc case --web Hello.tars` for RPC test data and `tarsc merge --out=merged.tars Hello.tars` to merge imports. Run `tarsc --list-langs` for other targets, such as `--c_out` for C and `--node_out` for Node.js.
+
+For `.proto` files, configure TarsCpp with `-DTARS_PROTOBUF=ON` and invoke the `pb2tarscpp` plugin through Google `protoc`.
