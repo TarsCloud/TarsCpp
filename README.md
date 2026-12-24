@@ -20,7 +20,7 @@ Dependent environment
 Software |version requirements
 ------|--------
 linux kernel:   |	2.6.18 and above
-gcc:          	|   C++11 support and glibc-devel. Use GCC 11+ with the default MySQL build
+gcc:          	|   C++11 support and glibc-devel. MySQL client selected by compiler version
 tarsc | Host compiler pinned by tarsc.lock, see [setup](tools/tarsc.md)
 cmake:       	|   3.16 minimum, 3.19+ recommended for the default build
 MySQL C API | 26.10.0.1 (Innovation)

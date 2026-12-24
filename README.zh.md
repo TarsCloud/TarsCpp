@@ -20,7 +20,7 @@ Tars整体介绍文档请阅读: https://tarscloud.gitbook.io/
 软件 |软件要求
 ------|--------
 linux内核版本:      |	2.6.18及以上版本
-gcc版本:          	|   支持 C++11，需安装 glibc-devel。默认启用 MySQL 时使用 GCC 11+
+gcc版本:          	|   支持 C++11，需安装 glibc-devel。MySQL 客户端按编译器版本选择
 tarsc | 使用 tarsc.lock 锁定的宿主机编译器，见 [安装指南](tools/tarsc.zh.md)
 cmake版本：       	|   最低 3.16，默认构建建议 3.19+
 MySQL C API | 26.10.0.1（Innovation）
