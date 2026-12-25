@@ -689,6 +689,48 @@ TEST_F(UtilHttpTest, testHttpResponseChunkedNoFinish)   //此时使用的是TEST
 	}
 }
 
+TEST_F(UtilHttpTest, responseLengthDoesNotReserveAdvertisedBody)
+{
+	const string header = "HTTP/1.1 200 OK\r\nContent-Length: 1048576\r\n\r\n";
+	TC_NetWorkBuffer::Buffer buffer;
+	buffer.addBuffer(header);
+	const size_t receivedCapacity = buffer.capacity();
+
+	TC_HttpResponse response;
+	response.setRequestType(TC_HttpRequest::REQUEST_GET);
+	EXPECT_FALSE(response.incrementDecode(buffer));
+	EXPECT_EQ(receivedCapacity, buffer.capacity());
+	EXPECT_TRUE(response.getContent().empty());
+
+	TC_NetWorkBuffer::Buffer ordinaryBuffer;
+	ordinaryBuffer.addBuffer("HTTP/1.1 200 OK\r\nContent-Length: 6\r\n\r\nabc");
+	TC_HttpResponse ordinaryResponse;
+	ordinaryResponse.setRequestType(TC_HttpRequest::REQUEST_GET);
+	EXPECT_FALSE(ordinaryResponse.incrementDecode(ordinaryBuffer));
+	ordinaryBuffer.addBuffer("def");
+	EXPECT_TRUE(ordinaryResponse.incrementDecode(ordinaryBuffer));
+	EXPECT_EQ("abcdef", ordinaryResponse.getContent());
+}
+
+TEST_F(UtilHttpTest, responseRejectsAmbiguousFraming)
+{
+	for (const string &length : {"Content-Length: 1048576\r\n", "Content-Length : 1048576\r\n"})
+	{
+		const string wire = "HTTP/1.1 200 OK\r\n" + length
+		                  + "Transfer-Encoding: chunked\r\n\r\n0\r\n\r\n";
+		TC_NetWorkBuffer::Buffer buffer;
+		buffer.addBuffer(wire);
+		const size_t receivedCapacity = buffer.capacity();
+
+		TC_HttpResponse incremental;
+		EXPECT_THROW(incremental.incrementDecode(buffer), TC_HttpResponse_Exception);
+		EXPECT_EQ(receivedCapacity, buffer.capacity());
+
+		TC_HttpResponse contiguous;
+		EXPECT_THROW(contiguous.decode(wire), TC_HttpResponse_Exception);
+	}
+}
+
 void testCookie(const string &sRspURL, const string &sReqURL, const vector<string> &vsCookie)
 {
 //	cout << sRspURL << "=>" << sReqURL << "-----------------------------------" << endl;

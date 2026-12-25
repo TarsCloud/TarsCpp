@@ -25,7 +25,7 @@ using namespace TestApp;
 
 Communicator* _comm;
 
-static string helloObj = "TestApp.UdpServer.UdpObj@udp -h 127.0.0.1 -p 9016 -e 1";
+static string helloObj = "TestApp.UdpServer.UdpObj@udp -h 127.0.0.1 -p 9016";
 static string ipv6Obj = "TestApp.UdpServer.Ipv6Obj@udp -h ::1 -p 25460";
 
 struct Param

@@ -2121,6 +2121,12 @@ public:
 				{
 					UInt32 size = 0;
 					read(size, 0);
+					if (tars_unlikely(size > len))
+					{
+						char s[128];
+						snprintf(s, sizeof(s), "invalid size, tag: %d, type: %d, size: %d, capacity: %d", tag, headType, size, len);
+						throw TarsDecodeInvalidValue(s);
+					}
 					if (tars_unlikely(size > this->size()))
 					{
 						char s[128];
