@@ -84,7 +84,8 @@ TEST_F(HelloTest, proxyConnectionTimeout)
 		connectError = true;
 	}
 
+	const int64_t elapsed = TNOWMS - t;
 	ASSERT_TRUE(connectError);
-	LOG_CONSOLE_DEBUG << TNOWMS - t << endl;
-	ASSERT_TRUE(TNOWMS - t >= 5000 && TNOWMS - t < 5050);
+	EXPECT_GE(elapsed, 5000);
+	EXPECT_LT(elapsed, 5050);
 }

@@ -11,7 +11,7 @@
 
 using namespace std;
 using namespace tars;
-// using namespace wup;
+// using namespace tup;
 
 Communicator* _comm;
 

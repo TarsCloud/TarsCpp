@@ -47,6 +47,7 @@
 #include <shellapi.h>
 #include <pdh.h>
 #include <pdhmsg.h>
+#include <cmath>
 #include <tchar.h>
 
 #include "util/tc_strptime.h"
@@ -1146,47 +1147,30 @@ double TC_Port::getCpuLoad(uint32_t queryTime)
     return -1;
 #else
     PDH_HQUERY cpuQuery;
+    if (PdhOpenQuery(nullptr, 0, &cpuQuery) != ERROR_SUCCESS) {
+        return -1;
+    }
+
     PDH_HCOUNTER cpuTotal;
-
-    // Initialize the PDH query
-    if (PdhOpenQuery(NULL, NULL, &cpuQuery) != ERROR_SUCCESS) {
-        return -1;
+    PDH_FMT_COUNTERVALUE value = {};
+    value.CStatus = PDH_CSTATUS_INVALID_DATA;
+    value.doubleValue = -1;
+    if (PdhAddEnglishCounterW(cpuQuery, L"\\Processor(_Total)\\% Processor Time", 0, &cpuTotal) == ERROR_SUCCESS &&
+        PdhCollectQueryData(cpuQuery) == ERROR_SUCCESS) {
+        TC_Common::msleep(queryTime);
+        if (PdhCollectQueryData(cpuQuery) != ERROR_SUCCESS ||
+            PdhGetFormattedCounterValue(cpuTotal, PDH_FMT_DOUBLE, nullptr, &value) != ERROR_SUCCESS) {
+            value.CStatus = PDH_CSTATUS_INVALID_DATA;
+        }
     }
 
-    // Add the CPU Time counter to the query
-    if (PdhAddCounter(cpuQuery, "\\Processor(_Total)\\% Processor Time", NULL, &cpuTotal) != ERROR_SUCCESS) {
+    if (PdhCloseQuery(cpuQuery) != ERROR_SUCCESS ||
+        (value.CStatus != PDH_CSTATUS_VALID_DATA && value.CStatus != PDH_CSTATUS_NEW_DATA)) {
         return -1;
     }
-
-    // Collect the query data
-    if (PdhCollectQueryData(cpuQuery) != ERROR_SUCCESS) {
-        return -1;
-    }
-
-    // Wait for some time
-    TC_Common::msleep(queryTime);
-
-    // Collect the updated query data
-    if (PdhCollectQueryData(cpuQuery) != ERROR_SUCCESS) {
-        return -1;
-    }
-
-    // Get the collected data
-    PDH_FMT_COUNTERVALUE counterVal;
-
-    if (PdhGetFormattedCounterValue(cpuTotal, PDH_FMT_DOUBLE, NULL, &counterVal) != ERROR_SUCCESS) {
-        return -1;
-    }
-
-    // Print the CPU usage
-//    std::cout << "CPU Usage: " << counterVal.doubleValue << " %\n";
-
-    // Close the query
-    if (PdhCloseQuery(cpuQuery) != ERROR_SUCCESS) {
-        return -1;
-    }
-
-    return counterVal.doubleValue;
+    // Some PDH providers report success but leave an invalid floating-point sample.
+    const double load = value.doubleValue;
+    return load == 0 || (std::isnormal(load) && load > 0 && load <= 100) ? load : -1;
 #endif
 }
 
@@ -1232,18 +1216,23 @@ int64_t TC_Port::getPidMemUsed(int64_t pid, const char unit)
 
     return memUsed;
 #elif TARGET_PLATFORM_WINDOWS
-    HANDLE processHandle = OpenProcess(PROCESS_QUERY_INFORMATION | PROCESS_VM_READ, FALSE, pid);
-    if (processHandle == NULL) {
+    // Wine on macOS only reports the current working set via the pseudo-handle.
+    const bool current = pid == GetCurrentProcessId();
+    HANDLE processHandle = current ? GetCurrentProcess()
+                                   : OpenProcess(PROCESS_QUERY_INFORMATION | PROCESS_VM_READ, FALSE, pid);
+    if (!processHandle) {
         return -1;
     }
 
-    PROCESS_MEMORY_COUNTERS pmc;
-    if (!GetProcessMemoryInfo(processHandle, &pmc, sizeof(pmc))) {
+    PROCESS_MEMORY_COUNTERS pmc = {};
+    const BOOL ok = GetProcessMemoryInfo(processHandle, &pmc, sizeof(pmc));
+    if (!current) {
         CloseHandle(processHandle);
+    }
+    if (!ok) {
         return -1;
     }
 
-    CloseHandle(processHandle);
     int64_t memUsed = pmc.WorkingSetSize;
 
     // Apply unit conversion if necessary
@@ -1293,9 +1282,7 @@ time_t TC_Port::getUPTime()
     }
 
 #elif TARGET_PLATFORM_WINDOWS
-    ULONGLONG tickCount = GetTickCount64();
-    time_t upTime = tickCount / 1000;
-    return upTime;
+    return time(nullptr) - static_cast<time_t>(GetTickCount64() / 1000);
 #endif
 }
 
@@ -1328,34 +1315,25 @@ time_t TC_Port::getPidStartTime(int64_t pid)
     time_t startTime = allinfo.pbsd.pbi_start_tvsec + allinfo.pbsd.pbi_start_tvusec / 1e6;
     return startTime;
 #elif TARGET_PLATFORM_WINDOWS
-    HANDLE h = CreateToolhelp32Snapshot(TH32CS_SNAPPROCESS, 0);
-    if(h == INVALID_HANDLE_VALUE) {
+    if (pid <= 0 || pid > MAXDWORD) {
+        return -1;
+    }
+    HANDLE process = OpenProcess(PROCESS_QUERY_LIMITED_INFORMATION, FALSE, static_cast<DWORD>(pid));
+    if (!process) {
+        return -1;
+    }
+    FILETIME created, exited, kernel, user;
+    const BOOL ok = GetProcessTimes(process, &created, &exited, &kernel, &user);
+    CloseHandle(process);
+    if (!ok) {
         return -1;
     }
 
-    PROCESSENTRY32W pe = { 0 };
-    pe.dwSize = sizeof(PROCESSENTRY32W);
-    if(!Process32FirstW(h, &pe)) {
-        CloseHandle(h);
-        return -1;
-    }
-
-    do {
-        if(pe.th32ProcessID == pid) {
-            FILETIME ftCreate, ftExit, ftKernel, ftUser;
-            if (GetProcessTimes(h, &ftCreate, &ftExit, &ftKernel, &ftUser)) {
-                ULARGE_INTEGER uli;
-                uli.LowPart = ftCreate.dwLowDateTime;
-                uli.HighPart = ftCreate.dwHighDateTime;
-                time_t startTime = (uli.QuadPart / 10000000ULL - 11644473600ULL);
-                CloseHandle(h);
-                return startTime;
-            }
-        }
-    } while(Process32NextW(h, &pe));
-
-    CloseHandle(h);
-    return -1;
+    ULARGE_INTEGER ticks;
+    ticks.LowPart = created.dwLowDateTime;
+    ticks.HighPart = created.dwHighDateTime;
+    // FILETIME counts 100 ns intervals from 1601, time_t counts seconds from 1970.
+    return static_cast<time_t>(ticks.QuadPart / 10000000ULL) - 11644473600LL;
 #endif
 }
 

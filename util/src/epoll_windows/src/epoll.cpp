@@ -786,7 +786,7 @@ int epoll__ntstatus_to_winsock_error(NTSTATUS status)
         case STATUS_PENDING:
             return ERROR_IO_PENDING;
 
-        case STATUS_INVALID_HANDLE:
+        case static_cast<NTSTATUS>(STATUS_INVALID_HANDLE):
         case STATUS_OBJECT_TYPE_MISMATCH:
             return WSAENOTSOCK;
 
@@ -794,7 +794,7 @@ int epoll__ntstatus_to_winsock_error(NTSTATUS status)
         case STATUS_PAGEFILE_QUOTA:
         case STATUS_COMMITMENT_LIMIT:
         case STATUS_WORKING_SET_QUOTA:
-        case STATUS_NO_MEMORY:
+        case static_cast<NTSTATUS>(STATUS_NO_MEMORY):
         case STATUS_CONFLICTING_ADDRESSES:
         case STATUS_QUOTA_EXCEEDED:
         case STATUS_TOO_MANY_PAGING_FILES:
@@ -844,7 +844,7 @@ int epoll__ntstatus_to_winsock_error(NTSTATUS status)
             return WSAEMSGSIZE;
 
         case STATUS_BUFFER_TOO_SMALL:
-        case STATUS_ACCESS_VIOLATION:
+        case static_cast<NTSTATUS>(STATUS_ACCESS_VIOLATION):
             return WSAEFAULT;
 
         case STATUS_DEVICE_NOT_READY:

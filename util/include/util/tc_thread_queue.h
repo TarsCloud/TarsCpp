@@ -68,6 +68,8 @@ public:
      */
     bool pop_front(T& t, size_t millsecond = 0, bool wait = true);
 
+    size_t pop_front_batch(queue_type &out, size_t maxCount);
+
 	/**
 	 * @brief 从头部获取数据.
 	 *
@@ -175,6 +177,32 @@ protected:
     //lockId, 判断请求是否唤醒过
     size_t      _lockId = 0;
 };
+
+template<typename T, typename D>
+size_t TC_ThreadQueue<T, D>::pop_front_batch(queue_type &out, size_t maxCount)
+{
+    std::unique_lock<std::mutex> lock(_mutex);
+    if (_queue.empty() || maxCount == 0)
+    {
+        return 0;
+    }
+    if (_queue.size() <= maxCount && out.empty())
+    {
+        out.swap(_queue);
+        size_t n = _size;
+        _size = 0;
+        return n;
+    }
+    size_t count = 0;
+    while (count < maxCount && !_queue.empty())
+    {
+        out.push_back(std::move(_queue.front()));
+        _queue.pop_front();
+        --_size;
+        ++count;
+    }
+    return count;
+}
 
 template<typename T, typename D> T TC_ThreadQueue<T, D>::front()
 {

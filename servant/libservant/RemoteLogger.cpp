@@ -14,6 +14,7 @@
  * specific language governing permissions and limitations under the License.
  */
 
+#include <atomic>
 #include "servant/RemoteLogger.h"
 #include "servant/Communicator.h"
 #include "servant/Application.h"
@@ -21,6 +22,20 @@
 
 namespace tars
 {
+
+namespace
+{
+// Singleton destruction can run after the calling thread's RPC state has
+// already been destroyed. Drain pending records locally in that case. Explicit
+// terminate() calls during normal operation still flush to the remote service.
+std::atomic<unsigned> loggerDestructors{0};
+
+struct LocalFlushScope
+{
+    LocalFlushScope() { ++loggerDestructors; }
+    ~LocalFlushScope() { --loggerDestructors; }
+};
+}
 
 int TimeWriteT::_dyeing = 0;
 
@@ -80,7 +95,7 @@ void RollWriteT::operator()(ostream &of, const deque<pair<size_t, string> > &ds)
     }
     of.flush();
 
-    if(_logPrx && !vRemoteDyeing.empty())
+    if(_logPrx && !vRemoteDyeing.empty() && !loggerDestructors.load())
     {
         try
         {
@@ -114,6 +129,7 @@ void RollWriteT::setDyeingLogInfo(const string &sApp, const string &sServer, con
 
 LocalRollLogger::~LocalRollLogger()
 {
+    LocalFlushScope localFlush;
     terminate();
 
 	for(const auto& e : _logger_ex)
@@ -253,6 +269,7 @@ TarsLoggerThread::TarsLoggerThread()
 
 TarsLoggerThread::~TarsLoggerThread()
 {
+    LocalFlushScope localFlush;
     terminate();
 }
 
@@ -347,6 +364,12 @@ void RemoteTimeWriteT::operator()(ostream &of, const deque<pair<size_t, string> 
 
 void RemoteTimeWriteT::sync2remote(const LogInfo &stInfo, const vector<string> &v)
 {
+    if (loggerDestructors.load())
+    {
+        _timeWrite->writeError(v);
+        return;
+    }
+
     try
     {
         _timeWrite->_logPrx->loggerbyInfo(stInfo,v, _timeWrite->_logPrx->tars_communicator()->getClientConfig().Context);
@@ -369,6 +392,12 @@ void RemoteTimeWriteT::sync2remote(const LogInfo &stInfo, const vector<string> &
 
 void RemoteTimeWriteT::sync2remoteDyeing(const vector<string> &v)
 {
+    if (loggerDestructors.load())
+    {
+        _timeWrite->writeError(v);
+        return;
+    }
+
     try
     {
         _timeWrite->_logPrx->logger(DYEING_DIR, DYEING_FILE, "", _timeWrite->_format, v, _timeWrite->_logPrx->tars_communicator()->getClientConfig().Context);
@@ -509,7 +538,7 @@ void TimeWriteT::operator()(ostream &of, const deque<pair<size_t, string> > &buf
         }
         ++it;
     }
-    if(_logPrx && !vDyeingLog.empty())
+    if(_logPrx && !vDyeingLog.empty() && !loggerDestructors.load())
     {
         try
         {
@@ -567,6 +596,7 @@ RemoteTimeLogger::RemoteTimeLogger() : _defaultLogger(NULL),_hasSufix(true),_has
 
 RemoteTimeLogger::~RemoteTimeLogger()
 {
+    LocalFlushScope localFlush;
     terminate();
 }
 

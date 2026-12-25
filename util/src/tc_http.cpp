@@ -1447,10 +1447,8 @@ bool TC_HttpResponse::decode(const char *sBuffer, size_t iLength)
 	return (getContentLength() + getHeadLength() <= iLength);
 }
 
-string TC_HttpResponse::encode() const
+void TC_HttpResponse::encodeHead(string &sRet) const
 {
-	string sRet;
-	sRet.reserve(128);
 
 	sRet += _version;
 	sRet += " ";
@@ -1460,6 +1458,13 @@ string TC_HttpResponse::encode() const
 	sRet += "\r\n";
 	genHeader(sRet);
 	sRet += "\r\n";
+}
+
+string TC_HttpResponse::encode() const
+{
+	string sRet;
+	sRet.reserve(128);
+	encodeHead(sRet);
 	sRet += _content;
 
 	return sRet;
@@ -1467,12 +1472,13 @@ string TC_HttpResponse::encode() const
 
 void TC_HttpResponse::encode(vector<char> &buffer) const
 {
+	string head;
+	head.reserve(128);
+	encodeHead(head);
 	buffer.clear();
-
-	string s = encode();
-
-	buffer.resize(s.length());
-	memcpy(buffer.data(), s.c_str(), s.length());
+	buffer.reserve(head.size() + _content.size());
+	buffer.insert(buffer.end(), head.begin(), head.end());
+	buffer.insert(buffer.end(), _content.begin(), _content.end());
 }
 
 void TC_HttpResponse::setResponse(int status, const string& about, const string& body)
@@ -1727,38 +1733,43 @@ void TC_HttpRequest::setDeleteRequest(const string &sUrl, const string &sPostBod
 
 }
 
-string TC_HttpRequest::encode()
+bool TC_HttpRequest::encodeHead(string &out)
 {
-	string sRet;
-	sRet.reserve(128);
-	if(_requestType == REQUEST_GET || _requestType == REQUEST_OPTIONS || _requestType == REQUEST_HEAD)
-	{
-		sRet += getMethod();//(_requestType);
-		sRet += " ";
-		sRet += _httpURL.getRequest();
-		sRet += " HTTP/1.1\r\n";
-		genHeader(sRet);
-		sRet += "\r\n";
-	}
-	else if(_requestType == REQUEST_POST || _requestType == REQUEST_PUT || _requestType == REQUEST_PATCH || _requestType == REQUEST_DELETE)
-	{
-		setContentLength(_content.length());
-		sRet += getMethod();//requestType2str(_requestType);
-		sRet += " ";
-		sRet += _httpURL.getRequest();
-		sRet += " HTTP/1.1\r\n";
-		genHeader(sRet);
-		sRet += "\r\n";
-		sRet += _content;
-	}
-	return sRet;
+	const bool body = _requestType == REQUEST_POST || _requestType == REQUEST_PUT ||
+	                  _requestType == REQUEST_PATCH || _requestType == REQUEST_DELETE;
+	if (body)
+		setContentLength(_content.size());
+	else if (_requestType != REQUEST_GET && _requestType != REQUEST_OPTIONS && _requestType != REQUEST_HEAD)
+		return false;
+
+	out += getMethod();
+	out += " ";
+	out += _httpURL.getRequest();
+	out += " HTTP/1.1\r\n";
+	genHeader(out);
+	out += "\r\n";
+	return body;
 }
 
-void TC_HttpRequest::encode(vector<char> &sRet)
+string TC_HttpRequest::encode()
 {
-	string s = encode();
-	sRet.resize(s.length());
-	memcpy(sRet.data(), s.c_str(), s.length());
+	string out;
+	out.reserve(128);
+	if (encodeHead(out))
+		out += _content;
+	return out;
+}
+
+void TC_HttpRequest::encode(vector<char> &out)
+{
+	string head;
+	head.reserve(128);
+	const bool body = encodeHead(head);
+	out.clear();
+	out.reserve(head.size() + (body ? _content.size() : 0));
+	out.insert(out.end(), head.begin(), head.end());
+	if (body)
+		out.insert(out.end(), _content.begin(), _content.end());
 }
 
 void TC_HttpRequest::encode(TC_NetWorkBuffer &buff)
@@ -1781,298 +1792,429 @@ bool TC_HttpRequest::decode(const vector<char> &sBuffer)
 	return decode(sBuffer.data(), sBuffer.size());
 }
 
-bool TC_HttpRequest::decode(const char *sBuffer, size_t iLength)
+namespace
 {
-	assert(sBuffer != NULL);
-
-	const char *p = TC_Port::strnstr(sBuffer, " ", 10);
-	if(p == NULL)
+const char *findRequestHeaderEnd(const char *data, size_t size)
+{
+	while (size >= 4)
 	{
-		throw runtime_error("[TC_HttpRequest::decode] http protocol parse error");
+		const char *cr = static_cast<const char *>(memchr(data, '\r', size - 3));
+		if (!cr) break;
+		if (memcmp(cr, "\r\n\r\n", 4) == 0) return cr;
+		size -= cr + 1 - data;
+		data = cr + 1;
 	}
+	return nullptr;
+}
 
-	auto it = TC_Http::HEADER.find(string(sBuffer, p - sBuffer));
-	if(it == TC_Http::HEADER.end())
+size_t requestBodyLength(const char *begin, const char *end)
+{
+	while (begin != end && *begin == ' ') ++begin;
+	size_t value = 0;
+	for (const char *p = begin; p != end; ++p)
 	{
-		throw runtime_error("[TC_HttpRequest::decode] protocol not support ");
+		unsigned digit = static_cast<unsigned>(*p - '0');
+		// Preserve the existing conversion for noncanonical or overflowing input.
+		if (digit > 9 || value > (size_t(-1) - digit) / 10)
+			return TC_Common::strto<size_t>(TC_Common::trim(string(begin, end), " "));
+		value = value * 10 + digit;
 	}
+	return value;
+}
 
-	p = TC_Port::strnstr(sBuffer, "\r\n\r\n", iLength);
-	if (p == NULL)
+int checkHttpMethod(const char *data)
+{
+	const char *space = static_cast<const char *>(memchr(data, ' ', 10));
+	if (!space)
+		throw runtime_error("[TC_HttpRequest::checkRequest] http protocol parse error");
+	auto method = TC_Http::HEADER.find(string(data, space - data));
+	if (method == TC_Http::HEADER.end())
+		throw runtime_error("[TC_HttpRequest::checkRequest] protocol not support: " + string(data, 8));
+	return method->second;
+}
+
+bool chunkedValue(const char *value, const char *end)
+{
+	while (value < end && (*value == ' ' || *value == '\t')) ++value;
+	while (end > value && (end[-1] == ' ' || end[-1] == '\t')) --end;
+	return end - value == 7 && TC_Port::strncasecmp(value, "chunked", 7) == 0;
+}
+
+bool hasChunkedEncoding(const TC_Http::http_header_type &headers)
+{
+	auto it = headers.find("Transfer-Encoding");
+	if (it == headers.end()) return false;
+	const string &value = it->second;
+	return chunkedValue(value.data(), value.data() + value.size());
+}
+
+// Return whether the body uses chunk framing and report the fixed length otherwise.
+bool requestIsChunked(const char *head, const char *header, size_t &length)
+{
+	const char newline[] = "\r\n";
+	const char *line = std::search(head, header, newline, newline + 2);
+	length = 0;
+	bool chunked = false;
+	while (line < header)
 	{
-		return false;
-	}
-
-	_requestType = it->second;
-
-	parseRequestHeader(sBuffer, p);
-
-	_headLength = p - sBuffer + 4;
-
-	bool bChunk = checkHeader("Transfer-Encoding", "chunked"); //(getHeader("Transfer-Encoding") == "chunked");
-
-	int iChunkSuffixLen = 0;
-
-	if (bChunk)
-	{
-		p = sBuffer + _headLength;
-		while (true)
+		line += 2;
+		const char *end = std::search(line, header, newline, newline + 2);
+		if (end - line >= 15 && TC_Port::strncasecmp(line, "Content-Length:", 15) == 0)
+			length = requestBodyLength(line + 15, end);
+		else if (end - line >= 18 && TC_Port::strncasecmp(line, "Transfer-Encoding:", 18) == 0)
 		{
-			const char *pos  = TC_Port::strnstr(p, "\r\n", iLength - (p - sBuffer));
-
-//	        const char *pos = strstr(p, "\r\n");
-			if (pos == NULL)
-				return false;
-
-			//查找当前chunk的大小
-			string sChunkSize(p, pos - p);
-			int iChunkSize    = strtol(sChunkSize.c_str(), NULL, 16);
-
-			iChunkSuffixLen = iChunkSuffixLen + sChunkSize.length();
-			if (iChunkSize <= 0)
-			{
-				iChunkSuffixLen = iChunkSuffixLen + 4;
-				break;      //所有chunk都接收完毕
-			}
-			if ((sBuffer+iLength-p) >= (pos - p) + 2 + iChunkSize + 2)  //接收到一个完整的chunk了
-			{
-				//获取一个chunk的内容
-				_content.append(pos + 2, iChunkSize);
-
-				//删除一个chunk
-				p = pos + 2 + iChunkSize + 2;
-				iChunkSuffixLen = iChunkSuffixLen + 4;
-			}
-			else
-			{
-				//没有接收完整的chunk
-				return false;
-			}
-
-			setContentLength(getContent().length());
+			chunked = chunkedValue(line + 18, end);
+			if (chunked) break;
 		}
+		line = end;
 	}
-	else
-	{
-		_content.assign((sBuffer + _headLength), iLength - _headLength);
-	}
+	return chunked;
+}
 
-	return (getContentLength() + getHeadLength() + iChunkSuffixLen == iLength);
+}
+
+// Logical offsets survive append, compaction and merge. No borrowed pointers.
+struct TC_NetWorkBuffer::HttpProgress
+{
+	enum Phase : unsigned char { Header, Fixed, Size, Extension, LineFeed, Payload, Complete, Invalid };
+	size_t offset = 0;
+	size_t remaining = 0;
+	Phase phase = Header;
+	bool digits = false;
+	bool indexed = true;
+	int method = 0;
+	size_t headLength = 0;
+	size_t bodyLength = 0;
+	// A bounded index lets decode copy payloads without reparsing size lines.
+	std::vector<std::pair<size_t, size_t>> ranges;
+
+	template<class Iterator, class OnChunk>
+	bool chunks(Iterator cursor, Iterator end, OnChunk onChunk);
+};
+
+void TC_NetWorkBuffer::destroyHttpProgress(HttpProgress *state)
+{
+	delete state;
+}
+
+void TC_NetWorkBuffer::resetHttpProgress()
+{
+	// Reuse the state across requests, but release potentially large chunk indexes.
+	*_http.state = HttpProgress();
+}
+
+template<class Iterator, class OnChunk>
+bool TC_NetWorkBuffer::HttpProgress::chunks(Iterator cursor, Iterator end, OnChunk onChunk)
+{
+	// Keep the cursor local while scanning a batch. Persist only logical offsets.
+	const size_t limit = offset + static_cast<size_t>(end - cursor);
+	while (cursor != end)
+	{
+		if (phase == Size)
+		{
+			size_t value = remaining;
+			const auto start = cursor;
+			while (cursor != end)
+			{
+				const unsigned char c = *cursor;
+				unsigned digit;
+				if (c >= '0' && c <= '9') digit = c - '0';
+				else if (c >= 'a' && c <= 'f') digit = c - 'a' + 10;
+				else if (c >= 'A' && c <= 'F') digit = c - 'A' + 10;
+				else break;
+				if (value > (size_t(-1) - digit) / 16)
+				{
+					phase = Invalid;
+					return false;
+				}
+				value = value * 16 + digit;
+				++cursor;
+			}
+			digits = digits || cursor != start;
+			remaining = value;
+			if (cursor == end) break;
+			if (!digits || (*cursor != '\r' && *cursor != ';' && *cursor != ' ' && *cursor != '\t'))
+			{
+				phase = Invalid;
+				return false;
+			}
+			phase = Extension;
+		}
+		if (phase == Extension)
+		{
+			while (cursor != end && *cursor != '\r') ++cursor;
+			if (cursor == end) break;
+			++cursor;
+			phase = LineFeed;
+		}
+		if (phase == LineFeed)
+		{
+			if (cursor == end) break;
+			if (*cursor != '\n' || remaining > size_t(-1) - 2)
+			{
+				phase = Invalid;
+				return false;
+			}
+			++cursor;
+			if (!remaining)
+			{
+				// Preserve completion at the zero-size line.
+				offset = limit - static_cast<size_t>(end - cursor);
+				phase = Complete;
+				return true;
+			}
+			onChunk(limit - static_cast<size_t>(end - cursor), remaining);
+			remaining += 2; // payload and its trailing CRLF
+			phase = Payload;
+		}
+
+		const size_t available = end - cursor;
+		if (remaining > available)
+		{
+			remaining -= available;
+			break;
+		}
+		cursor += remaining;
+		remaining = 0;
+		digits = false;
+		phase = Size;
+	}
+	offset = limit;
+	return false;
+}
+
+bool TC_HttpRequest::checkRequest(const char *data, size_t length)
+{
+	if (length < 10) return false;
+	checkHttpMethod(data);
+	const char *header = findRequestHeaderEnd(data, length);
+	if (!header) return false;
+
+	size_t bodyLength;
+	if (!requestIsChunked(data, header, bodyLength))
+		return bodyLength <= length - static_cast<size_t>(header + 4 - data);
+
+	TC_NetWorkBuffer::HttpProgress state;
+	state.phase = TC_NetWorkBuffer::HttpProgress::Size;
+	return state.chunks(header + 4, data + length, [](size_t, size_t) {});
 }
 
 bool TC_HttpRequest::checkRequest(TC_NetWorkBuffer &buff)
 {
-	buff.mergeBuffers();
+	using Progress = TC_NetWorkBuffer::HttpProgress;
+	const size_t total = buff.getBufferLength();
+	if (total < 10) return false;
+	if (!buff._http.state) buff._http.state.reset(new Progress());
+	auto &state = *buff._http.state;
+	if (state.phase == Progress::Fixed)
+		return state.remaining <= total - state.offset;
+	if (state.phase == Progress::Complete) return true;
+	if (state.phase == Progress::Invalid || total == state.offset) return false;
 
-	return checkRequest(buff.getBufferPointer().first, buff.getBufferLength());
+	const auto first = buff.getBufferPointer();
+	const char *data = first.first;
+	const size_t available = first.second;
+	if (state.phase == Progress::Header)
+	{
+		if (!state.offset)
+		{
+			if (available >= 10)
+				state.method = checkHttpMethod(data);
+			else
+				state.method = checkHttpMethod(buff.getHeader<string>(10).data());
+		}
+
+		// Only the last three old bytes can overlap a newly completed delimiter.
+		const size_t start = state.offset > 3 ? state.offset - 3 : 0;
+		const char *header = nullptr;
+		if (start < available)
+			header = findRequestHeaderEnd(data + start, available - start);
+
+		string gathered;
+		if (!header && available < total)
+		{
+			const char delimiter[] = "\r\n\r\n";
+			const size_t from = std::max(start, available > 3 ? available - 3 : size_t(0));
+			auto end = buff.end();
+			auto found = std::search(buff.httpCursor(from), end, delimiter, delimiter + 4);
+			if (found != end)
+			{
+				size_t length = static_cast<size_t>(found - buff.begin()) + 4;
+				gathered = buff.getHeader<string>(length);
+				header = gathered.data() + length - 4;
+			}
+		}
+		if (!header)
+		{
+			state.offset = total;
+			return false;
+		}
+
+		const char *head = gathered.empty() ? data : gathered.data();
+		size_t length;
+		const bool chunked = requestIsChunked(head, header, length);
+		state.headLength = state.offset = header + 4 - head;
+		state.remaining = chunked ? 0 : length;
+		state.phase = chunked ? Progress::Size : Progress::Fixed;
+	}
+
+	if (state.phase == Progress::Fixed)
+		return state.remaining <= total - state.offset;
+	if (state.offset == total) return false;
+	auto record = [&state](size_t start, size_t length) {
+		// Bound per-connection metadata for streams with many tiny chunks.
+		if (state.indexed && state.ranges.size() == 1024)
+		{
+			state.indexed = false;
+			state.ranges.clear();
+		}
+		if (state.indexed) state.ranges.emplace_back(start, length);
+		state.bodyLength += length;
+	};
+	if (available == total)
+		return state.chunks(data + state.offset, data + total, record);
+	return state.chunks(buff.httpCursor(state.offset), buff.end(), record);
 }
 
-bool TC_HttpRequest::checkRequest(const char* sBuffer, size_t iLen)
+bool TC_HttpRequest::decode(const char *data, size_t length)
 {
-	if(iLen < 10)
+	if (length < 10) return false;
+	const int method = checkHttpMethod(data);
+	const char *header = findRequestHeaderEnd(data, length);
+	if (!header) return false;
+
+	_requestType = method;
+	parseRequestHeader(data, header);
+	_headLength = header + 4 - data;
+	const char *body = header + 4;
+	const size_t bytes = length - _headLength;
+	if (!hasChunkedEncoding(_headers))
+	{
+		_content.assign(body, bytes);
+		return getContentLength() == bytes;
+	}
+
+	using Progress = TC_NetWorkBuffer::HttpProgress;
+	Progress state;
+	state.phase = Progress::Size;
+	_content.clear();
+	_content.reserve(bytes);
+	auto append = [&](size_t start, size_t n) {
+		if (n <= bytes - start) _content.append(body + start, n);
+	};
+	if (!state.chunks(body, data + length, append) || bytes - state.offset != 2)
 		return false;
+	if (_content.empty()) return getContentLength() == 0;
+	setContentLength(_content.size());
+	return true;
+}
 
-	const char *p = TC_Port::strnstr(sBuffer, " ", 10);
-	if(p == NULL)
+bool TC_HttpRequest::decode(TC_NetWorkBuffer &buff)
+{
+	if (!checkRequest(buff)) return false;
+	using Progress = TC_NetWorkBuffer::HttpProgress;
+	const size_t total = buff.getBufferLength();
+	const auto &state = *buff._http.state;
+	const bool chunked = state.phase == Progress::Complete;
+	// checkRequest historically reports completion at the zero-size line.
+	// decode also requires the final two bytes and rejects extra packets.
+	if (total - state.offset != (chunked ? 2 : state.remaining)) return false;
+
+	const auto first = buff.getBufferPointer();
+	string gathered;
+	const char *head = first.first;
+	if (first.second < state.headLength)
 	{
-		throw runtime_error("[TC_HttpRequest::checkRequest] http protocol parse error");
+		gathered = buff.getHeader<string>(state.headLength);
+		head = gathered.data();
 	}
-
-	auto it = TC_Http::HEADER.find(string(sBuffer, p - sBuffer));
-	if(it == TC_Http::HEADER.end())
+	_requestType = state.method;
+	_headLength = state.headLength;
+	parseRequestHeader(head, head + _headLength - 4);
+	_content.clear();
+	if (!chunked)
 	{
-		throw runtime_error("[TC_HttpRequest::checkRequest] protocol not support: " + string(sBuffer, 8));
-	}
-
-	const char *header = TC_Port::strnstr(sBuffer, "\r\n\r\n", iLen);
-	if ( header == NULL)
-	{
-		return false;
-	}
-
-	size_t pos = header - sBuffer;
-
-	size_t iHeadLen = pos + 4;
-
-	p =  TC_Port::strnstr(sBuffer, "\r\n", iHeadLen);
-	if(p == NULL)
-	{
-		//first line
-		return false;
-	}
-
-	p += 2;
-
-	bool bChunk = false;
-
-	size_t len  = 0;
-
-	//找到\r\n\r\n之前的长度表示
-	while (true)
-	{
-		size_t iMoveLen = p - sBuffer;
-		if ( iMoveLen >= iHeadLen )
-		{
-			break;
-		}
-
-		const char *line    = p;
-
-		const char *lineEnd = strstr(line, "\r\n");
-		if (lineEnd != NULL)
-		{
-			p = lineEnd + 2;
-
-			if (TC_Port::strncasecmp(line, "Transfer-Encoding:", 18) == 0)
-			{
-				string chunked = TC_Common::trim(string(line + 18, lineEnd));
-				bChunk = (chunked == "chunked");
-				if (bChunk) break;
-			}
-			else if (TC_Port::strncasecmp(line, "Content-Length:", 15) != 0)
-			{
-				continue;
-			}
-			else
-			{
-				len = TC_Common::strto<size_t>(TC_Common::trim(string(line + 15, lineEnd), " "));
-			}
-		}
-		else
-		{
-			break;
-		}
-	}
-
-	if (bChunk)
-	{
-		int remain_len = iLen - iHeadLen;
-		int move_len = 0;
-		const char * pCur = header + 4;
-		while (true)
-		{
-			p  = TC_Port::strnstr(pCur, "\r\n", remain_len);
-
-//	        p = strstr(pCur , "\r\n");
-			if ( p == NULL )
-			{
-				return false;
-			}
-
-			//查找当前chunk的大小
-			int iChunkSize = strtol(string(pCur, p - pCur).c_str(), NULL, 16);
-			if (iChunkSize <= 0)
-			{
-				return true; //所有chunk都接收完毕
-			}
-
-			move_len = (p - pCur) + 2 + iChunkSize + 2;
-			if ( remain_len >= move_len )  //接收到一个完整的chunk了
-			{
-				//移动到下一个chunk
-				remain_len -= move_len;
-				pCur = p + 2 + iChunkSize + 2;
-			}
-			else
-			{
-				return false;
-			}
-		}
-	}
-	else  if (len + pos + 4 <= iLen)
-	{
+		if (hasChunkedEncoding(_headers) || getContentLength() != state.remaining)
+			return false;
+		_content.reserve(state.remaining);
+		auto cursor = buff.begin() + _headLength;
+		TC_NetWorkBuffer::appendHttpBytes(_content, cursor, state.remaining);
 		return true;
 	}
 
-	return false;
+	_content.reserve(state.bodyLength);
+	auto cursor = buff.begin();
+	size_t copiedThrough = 0;
+	auto append = [&](size_t start, size_t n) {
+		cursor += start - copiedThrough;
+		TC_NetWorkBuffer::appendHttpBytes(_content, cursor, n);
+		copiedThrough = start + n;
+	};
+	if (state.indexed)
+	{
+		for (const auto &range : state.ranges) append(range.first, range.second);
+	}
+	else
+	{
+		// Replay framing in a single forward pass when the bounded index filled.
+		Progress replay;
+		replay.phase = Progress::Size;
+		replay.offset = _headLength;
+		if (!replay.chunks(buff.begin() + _headLength, buff.end(), append)) return false;
+	}
+	if (_content.empty()) return getContentLength() == 0;
+	setContentLength(_content.size());
+	return true;
+}
+
+namespace
+{
+// The request line has already been parsed by the caller. Only response
+// parsing needs a numeric length while constructing the header map.
+void readHttpFields(const char *lineEnd, const char *end, TC_Http::http_header_type &headers,
+                    size_t *contentLength)
+{
+	const char newline[] = "\r\n";
+	headers.clear();
+	while (lineEnd < end)
+	{
+		const char *line = lineEnd + 2;
+		lineEnd = std::search(line, end, newline, newline + 2);
+		const char *colon = std::find(line, lineEnd, ':');
+		if (colon == lineEnd) continue;
+		while (line < colon && *line == ' ') ++line;
+		const char *value = colon + 1;
+		while (value < lineEnd && *value == ' ') ++value;
+		if (contentLength)
+		{
+			// Some response peers send whitespace before the colon.
+			const char *nameEnd = colon;
+			while (nameEnd > line && nameEnd[-1] == ' ') --nameEnd;
+			if (nameEnd - line == 14 && TC_Port::strncasecmp(line, "Content-Length", 14) == 0)
+				*contentLength = requestBodyLength(value, lineEnd);
+		}
+		headers.emplace(string(line, colon), string(value, lineEnd));
+	}
+}
 }
 
 size_t TC_Http::parseHeaderString(const char *beginIt, const char *headerIt, TC_Http::http_header_type &sHeader)
 {
-	size_t contentLength = -1;
-
-	sHeader.clear();
-
-	bool first      = true;
-	auto lineStartIt= beginIt;
-	bool isLastLine = false;
-
-	while (true)
-	{
-		auto it = TC_Port::strnstr(lineStartIt, "\r\n", headerIt - lineStartIt);
-		if(it == NULL)
-		{
-			it = headerIt;
-			isLastLine = true;
-		}
-
-		//first line ignore
-		if(!first)
-		{
-			auto itF = TC_Port::strnstr(lineStartIt, ":", it - lineStartIt);
-			if (itF != NULL)
-			{
-				while(*lineStartIt == ' ')
-					++lineStartIt;
-
-				const char *s = itF;
-				while(*s == ' ')
-					--s;
-
-				string name(lineStartIt, s - lineStartIt);
-
-				++itF;
-				while(*itF == ' ')
-					++itF;
-
-				s = it;
-				while(*s == ' ')
-					--s;
-
-				string value(itF, s-itF);
-
-				if (TC_Port::strncasecmp(name.c_str(), "Content-Length", 14) == 0)
-				{
-					contentLength = TC_Common::strto<size_t>(value);
-				}
-
-
-				sHeader.insert(multimap<string, string>::value_type(std::move(name), std::move(value)));
-			}
-		}
-		else
-		{
-			first = false;
-		}
-
-		if (isLastLine)
-		{
-			break;
-		}
-
-		lineStartIt = it + 2;//sep.size();
-	}
-
-	return contentLength;
+	const char newline[] = "\r\n";
+	const char *first = std::search(beginIt, headerIt, newline, newline + 2);
+	size_t length = size_t(-1);
+	readHttpFields(first, headerIt, sHeader, &length);
+	return length;
 }
 
 void TC_HttpRequest::parseRequestHeader(const char* szBuffer, const char *header)
 {
-	const char *p = strstr(szBuffer, "\r\n");
-
-	assert(p != NULL);
-
-	auto f1 = TC_Port::strnstr(szBuffer, " ", p - szBuffer);
-	if (f1 == p)
-	{
-		throw TC_HttpRequest_Exception("[TC_HttpRequest::parseRequestHeader] http request format error: " + string(szBuffer, p - szBuffer));
-	}
-
-	auto f2 = TC_Port::strnstr(f1 + 1, " ", p - f1 + 1);//std::search(f1 + 1, p, sep.c_str(), sep.c_str() + sep.size());
-	if (f2 == p || f1 >= f2)
-	{
-		throw TC_HttpRequest_Exception("[TC_HttpRequest::parseRequestHeader] http request format error: " + string(szBuffer, p - szBuffer));
-	}
+	const char newline[] = "\r\n";
+	const char *p = std::search(szBuffer, header, newline, newline + 2);
+	const char *f1 = std::find(szBuffer, p, ' ');
+	const char *f2 = f1 == p ? p : std::find(f1 + 1, p, ' ');
+	if (f2 == p)
+		throw TC_HttpRequest_Exception("[TC_HttpRequest::parseRequestHeader] http request format error: " + string(szBuffer, p));
 
 	//URL地址
 	string sURL(f1 + 1, f2 - f1 - 1 );
@@ -2080,7 +2222,7 @@ void TC_HttpRequest::parseRequestHeader(const char* szBuffer, const char *header
 	//HTTP协议版本
 	_version.assign(f2 + 1, p - f2 - 1);
 
-	parseHeaderString(szBuffer, header, _headers);
+	readHttpFields(p, header, _headers, nullptr);
 
 	_headComplete = true;
 
@@ -2338,7 +2480,7 @@ int TC_HttpRequest::doRequest(TC_HttpResponse &stHttpRsp, int iTimeout)
 	TC_TCPClient tcpClient;
 	tcpClient.init(sHost, iPort, iTimeout);
 
-	return doRequest(encode(), tcpClient, stHttpRsp);
+	return doRequest(sSendBuffer, tcpClient, stHttpRsp);
 }
 
 }

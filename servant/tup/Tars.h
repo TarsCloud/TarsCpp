@@ -18,6 +18,8 @@
 #define __TARS_H__
 
 #include <iostream>
+#include <type_traits>
+#include <utility>
 #include <cassert>
 #include <vector>
 #include <map>
@@ -120,35 +122,40 @@ do { \
 #define TarsWriteInt32TypeBuf(os, val, osLen) \
 do { \
     TarsReserveBuf(os, (osLen)+sizeof(Int32)); \
-    (*(Int32 *)((os)._buf + (osLen))) = (val); \
+    const Int32 tarsEncodedValue = (val); \
+    ::memcpy((os)._buf + (osLen), &tarsEncodedValue, sizeof(tarsEncodedValue)); \
     (osLen) += sizeof(Int32); \
 } while(0)
 
 #define TarsWriteInt64TypeBuf(os, val, osLen) \
 do { \
     TarsReserveBuf(os, (osLen)+sizeof(Int64)); \
-    (*(Int64 *)((os)._buf + (osLen))) = (val); \
+    const Int64 tarsEncodedValue = (val); \
+    ::memcpy((os)._buf + (osLen), &tarsEncodedValue, sizeof(tarsEncodedValue)); \
     (osLen) += sizeof(Int64); \
 } while(0)
 
 #define TarsWriteFloatTypeBuf(os, val, osLen) \
 do { \
     TarsReserveBuf(os, (osLen)+sizeof(Float)); \
-    (*(Float *)((os)._buf + (osLen))) = (val); \
+    const Float tarsEncodedValue = (val); \
+    ::memcpy((os)._buf + (osLen), &tarsEncodedValue, sizeof(tarsEncodedValue)); \
     (osLen) += sizeof(Float); \
 } while(0)
 
 #define TarsWriteDoubleTypeBuf(os, val, osLen) \
 do { \
     TarsReserveBuf(os, (osLen)+sizeof(Double)); \
-    (*(Double *)((os)._buf + (osLen))) = (val); \
+    const Double tarsEncodedValue = (val); \
+    ::memcpy((os)._buf + (osLen), &tarsEncodedValue, sizeof(tarsEncodedValue)); \
     (osLen) += sizeof(Double); \
 } while(0)
 
 #define TarsWriteUInt32TTypeBuf(os, val, osLen) \
 do { \
     TarsReserveBuf(os, (osLen)+sizeof(uint32_t)); \
-    (*(uint32_t *)((os)._buf + (osLen))) = (val); \
+    const uint32_t tarsEncodedValue = (val); \
+    ::memcpy((os)._buf + (osLen), &tarsEncodedValue, sizeof(tarsEncodedValue)); \
     (osLen) += sizeof(uint32_t); \
 } while(0)
 
@@ -162,24 +169,76 @@ do { \
 #define TarsWriteUIntTypeBuf(os, val, osLen) \
 do { \
     TarsReserveBuf(os, (osLen)+sizeof(unsigned int)); \
-    (*(unsigned int *)((os)._buf + (osLen))) = (val); \
+    const unsigned int tarsEncodedValue = (val); \
+    ::memcpy((os)._buf + (osLen), &tarsEncodedValue, sizeof(tarsEncodedValue)); \
     (osLen) += sizeof(unsigned int); \
 } while(0)
 
 #define TarsWriteShortTypeBuf(os, val, osLen) \
 do { \
     TarsReserveBuf(os, (osLen)+sizeof(Short)); \
-    (*(Short *)((os)._buf + (osLen))) = (val); \
+    const Short tarsEncodedValue = (val); \
+    ::memcpy((os)._buf + (osLen), &tarsEncodedValue, sizeof(tarsEncodedValue)); \
     (osLen) += sizeof(Short); \
 } while(0)
 
 #define TarsWriteTypeBuf(os, buf, len) \
 do { \
     TarsReserveBuf(os, (os)._len + (len)); \
-    memcpy((os)._buf + (os)._len, (const void *)(buf), (len)); \
+    if (len) memcpy((os)._buf + (os)._len, (const void *)(buf), (len)); \
     (os)._len += (len); \
 } while(0)
 
+
+namespace tars
+{
+class SegmentedBufferReader;
+
+namespace detail
+{
+template<typename Writer>
+inline bool splitByteListPayload(Writer&, const char*)
+{
+	return false;
+}
+
+template<typename Stream, typename Value>
+inline void copyScalar(Stream& stream, Value& value, size_t offset, std::false_type)
+{
+	::memcpy(&value, stream._buf + stream._cur + offset, sizeof(value));
+}
+
+template<typename Stream, typename Value>
+inline void copyScalar(Stream& stream, Value& value, size_t offset, std::true_type)
+{
+	stream.peekBuf(&value, sizeof(value), offset);
+}
+
+template<typename Stream, typename Value>
+inline void copyScalar(Stream& stream, Value& value, size_t offset)
+{
+	copyScalar(stream, value, offset, std::is_convertible<Stream*, SegmentedBufferReader*>());
+}
+
+template<typename Stream>
+inline void assignString(Stream& stream, std::string& value, size_t length, std::false_type)
+{
+	value.assign(stream._buf + stream._cur, length);
+}
+
+template<typename Stream>
+inline void assignString(Stream& stream, std::string& value, size_t length, std::true_type)
+{
+	stream.peekBuf(value, length);
+}
+
+template<typename Stream>
+inline void assignString(Stream& stream, std::string& value, size_t length)
+{
+	assignString(stream, value, length, std::is_convertible<Stream*, SegmentedBufferReader*>());
+}
+}
+}
 
 //解码相应的宏
 #define TarsPeekTypeBuf(is, buf, offset, type) \
@@ -190,7 +249,9 @@ do { \
         snprintf(s, sizeof(s), "buffer overflow when peekBuf, over %u.", (uint32_t)((is)._buf_len)); \
         throw TarsDecodeException(s); \
     } \
-    (buf) = (*((type *)((is)._buf+(is)._cur+(offset)))); \
+    type tarsDecodedValue; \
+    ::tars::detail::copyScalar((is), tarsDecodedValue, (offset)); \
+    (buf) = tarsDecodedValue; \
 } while(0)
 
 #define TarsPeekTypeBufNoTag(is, offset, type) \
@@ -321,24 +382,34 @@ do{\
         snprintf(s, sizeof(s), "buffer overflow when peekBuf, over %u.", (uint32_t)((is)._buf_len)); \
         throw TarsDecodeException(s); \
     } \
-    str.assign((is)._buf + (is)._cur, (is)._buf + (is)._cur + (len)); \
+    ::tars::detail::assignString((is), (str), (len)); \
     (is)._cur += len; \
 } while (0)
 
+// For built-in readers, the loop condition also checks the first header byte.
 #define TarsSkipToTag(flag, tag, retHeadType, retHeadTag) \
 do { \
     try \
     { \
         uint8_t nextHeadType, nextHeadTag; \
-        while (!ReaderT::hasEnd()) \
+        while (BuiltInReader::value ? this->_cur < this->_buf_len : !ReaderT::hasEnd()) \
         { \
-            size_t len = 0; \
-            TarsPeekFromHead(*this, nextHeadType, nextHeadTag, len); \
-            if (tars_unlikely(nextHeadType == TarsHeadeStructEnd || tag < nextHeadTag)) \
+            uint8_t typeTag; \
+            if (BuiltInReader::value) \
+                typeTag = static_cast<uint8_t>(this->_buf[this->_cur]); \
+            else \
+                TarsPeekTypeBuf(*this, typeTag, 0, uint8_t); \
+            nextHeadType = typeTag & 0x0F; \
+            nextHeadTag = typeTag >> 4; \
+            size_t len = 1; \
+            if (tars_unlikely(nextHeadTag == 15)) \
             { \
-                break; \
+                TarsPeekTypeBuf(*this, nextHeadTag, 1, uint8_t); \
+                len = 2; \
             } \
-            if (tag == nextHeadTag) \
+            if (tars_unlikely(nextHeadType == TarsHeadeStructEnd)) \
+                break; \
+            if (tars_likely(tag == nextHeadTag)) \
             { \
                 (retHeadType) = nextHeadType; \
                 (retHeadTag) = nextHeadTag; \
@@ -346,6 +417,8 @@ do { \
                 (flag) = true; \
                 break; \
             } \
+            if (tag < nextHeadTag) \
+                break; \
             TarsReadHeadSkip(*this, len); \
             skipField(nextHeadType); \
         } \
@@ -546,14 +619,14 @@ public:
 			snprintf(s, sizeof(s), "buffer overflow when peekBuf, over %u.", (uint32_t)_buf_len);
 			throw TarsDecodeException(s);
 		}
-		::memcpy(buf, _buf + _cur + offset, len);
+		if (len) ::memcpy(buf, _buf + _cur + offset, len);
 	}
 
 	/// 读取缓存 for vector<char>
 	template <typename Alloc>
 	void readBuf(std::vector<Char, Alloc>& v, size_t len)
 	{
-		if(len <= _buf_len && (_cur + len) <= _buf_len)
+		if (_cur <= _buf_len && len <= _buf_len - _cur)
 		{
 			peekBuf(v, len);
 			_cur += len;
@@ -718,7 +791,7 @@ public:
 	static char* reserve(BufferWriter &os, size_t len)
 	{
 		char * p = new char[(len)];
-		memcpy(p, (os)._buf, (os)._len);
+		if (os._len) memcpy(p, os._buf, os._len);
 		delete[] (os)._buf;
 		return p;
 	}
@@ -909,7 +982,78 @@ public:
 template<typename ReaderT = BufferReader>
 class TarsInputStream : public ReaderT
 {
+	using BuiltInReader = std::integral_constant<bool,
+		std::is_same<ReaderT, BufferReader>::value ||
+		std::is_same<ReaderT, MapBufferReader>::value>;
+
+	using SegmentedReader = std::is_same<ReaderT, SegmentedBufferReader>;
+	using BulkReader = std::integral_constant<bool, BuiltInReader::value || SegmentedReader::value>;
+
+	template<typename T>
+	void readListElement(T& value)
+	{
+		read(value, 0);
+	}
+
+	void readListElement(Int32& value)
+	{
+		if (BuiltInReader::value && this->_cur < this->_buf_len)
+		{
+			const auto type = static_cast<uint8_t>(this->_buf[this->_cur]);
+			if (type <= TarsHeadeInt32 || type == TarsHeadeZeroTag)
+			{
+				++this->_cur;
+				readInt32Payload(value, 0, type);
+				return;
+			}
+		}
+		read(value, 0);
+	}
+
+	void readInt32Payload(Int32& n, uint8_t tag, uint8_t headType)
+	{
+		switch (headType)
+		{
+			case TarsHeadeZeroTag:
+				n = 0;
+				break;
+			case TarsHeadeChar:
+				TarsReadTypeBuf(*this, n, int8_t);
+				break;
+			case TarsHeadeShort:
+				TarsReadTypeBuf(*this, n, Short);
+				n = (Short)ntohs(n);
+				break;
+			case TarsHeadeInt32:
+				TarsReadTypeBuf(*this, n, Int32);
+				n = ntohl(n);
+				break;
+			default:
+			{
+				char s[64];
+				snprintf(s, sizeof(s), "read 'Int32' type mismatch, tag: %d, get type: %d.", tag, headType);
+				throw TarsDecodeMismatch(s);
+			}
+		}
+	}
+
+	// Only the built-in readers guarantee that the vector overload follows
+	// the same cursor and storage semantics as their raw readBuf overload.
+	template<typename Alloc>
+	void readBytes(std::vector<Char, Alloc>& v, size_t len, std::true_type)
+	{
+		this->readBuf(v, len);
+	}
+
+	template<typename Alloc>
+	void readBytes(std::vector<Char, Alloc>& v, size_t len, std::false_type)
+	{
+		v.resize(len);
+		this->readBuf(v.data(), len);
+	}
+
 public:
+	using ReaderT::ReaderT;
 
 	/// 跳到指定标签的元素前
 	bool skipToTag(uint8_t tag)
@@ -1137,7 +1281,7 @@ public:
 					n = 0;
 					break;
 				case TarsHeadeChar:
-					TarsReadTypeBuf(*this, n, Char);
+					TarsReadTypeBuf(*this, n, int8_t);
 					break;
 				case TarsHeadeShort:
 					TarsReadTypeBuf(*this, n, Short);
@@ -1173,29 +1317,7 @@ public:
 		TarsSkipToTag(skipFlag, tag, headType, headTag);
 		if (tars_likely(skipFlag))
 		{
-			switch (headType)
-			{
-				case TarsHeadeZeroTag:
-					n = 0;
-					break;
-				case TarsHeadeChar:
-					TarsReadTypeBuf(*this, n, Char);
-					break;
-				case TarsHeadeShort:
-					TarsReadTypeBuf(*this, n, Short);
-					n = (Short)ntohs(n);
-					break;
-				case TarsHeadeInt32:
-					TarsReadTypeBuf(*this, n, Int32);
-					n = ntohl(n);
-					break;
-				default:
-				{
-					char s[64];
-					snprintf(s, sizeof(s), "read 'Int32' type mismatch, tag: %d, get type: %d.", tag, headType);
-					throw TarsDecodeMismatch(s);
-				}
-			}
+			readInt32Payload(n, tag, headType);
 		}
 		else if (tars_unlikely(isRequire))
 		{
@@ -1225,7 +1347,7 @@ public:
 					n = 0;
 					break;
 				case TarsHeadeChar:
-					TarsReadTypeBuf(*this, n, Char);
+					TarsReadTypeBuf(*this, n, int8_t);
 					break;
 				case TarsHeadeShort:
 					TarsReadTypeBuf(*this, n, Short);
@@ -1439,13 +1561,19 @@ public:
 						throw TarsDecodeInvalidValue(s);
 					}
 					m.clear();
+					bool ordered = size >= 8;
 
 					for (UInt32 i = 0; i < size; ++i)
 					{
-						std::pair<K, V> pr;
-						read(pr.first, 0);
-						read(pr.second, 1);
-						m.insert(pr);
+						K key{};
+						V value{};
+						read(key, 0);
+						read(value, 1);
+						ordered = ordered && (m.empty() || m.key_comp()(m.rbegin()->first, key));
+						if (ordered)
+							m.emplace_hint(m.end(), std::move_if_noexcept(key), std::move_if_noexcept(value));
+						else
+							m.emplace(std::move_if_noexcept(key), std::move_if_noexcept(value));
 					}
 				}
 					break;
@@ -1486,13 +1614,20 @@ public:
 						throw TarsDecodeInvalidValue(s);
 					}
 					m.clear();
+					if (size >= 16 && this->_cur <= this->size() &&
+						size <= (this->size() - this->_cur) / 2 &&
+						size > static_cast<double>(m.bucket_count()) * m.max_load_factor())
+					{
+						m.reserve(size);
+					}
 
 					for (UInt32 i = 0; i < size; ++i)
 					{
-						std::pair<K, V> pr;
-						read(pr.first, 0);
-						read(pr.second, 1);
-						m.insert(pr);
+						K key{};
+						V value{};
+						read(key, 0);
+						read(value, 1);
+						m.emplace(std::move_if_noexcept(key), std::move_if_noexcept(value));
 					}
 				}
 					break;
@@ -1583,6 +1718,12 @@ public:
 						throw TarsDecodeInvalidValue(s);
 					}
 					m.clear();
+					if (size >= 16 && this->_cur <= this->size() &&
+						size <= (this->size() - this->_cur) / 2 &&
+						size > static_cast<double>(m.bucket_count()) * m.max_load_factor())
+					{
+						m.reserve(size);
+					}
 
 					for (UInt32 i = 0; i < size; ++i)
 					{
@@ -1611,8 +1752,21 @@ public:
 		}
 	}
 
+
 	template<typename Alloc>
 	void read(std::vector<Char, Alloc>& v, uint8_t tag, bool isRequire = true)
+	{
+		readByteList(&v, tag, isRequire);
+	}
+
+	void skipByteList(uint8_t tag, bool isRequire = true)
+	{
+		readByteList<std::allocator<Char>>(nullptr, tag, isRequire);
+	}
+
+private:
+	template<typename Alloc>
+	void readByteList(std::vector<Char, Alloc>* v, uint8_t tag, bool isRequire)
 	{
 		uint8_t headType = 0, headTag = 0;
 		bool skipFlag = false;
@@ -1640,11 +1794,10 @@ public:
 						throw TarsDecodeInvalidValue(s);
 					}
 
-					v.reserve(size);
-					v.resize(size);
-
-					this->readBuf(v.data(), size);
-					//TarsReadTypeBuf(*this, v[0], Int32);
+					if (v)
+						readBytes(*v, size, BulkReader());
+					else
+						this->skip(size);
 				}
 					break;
 				case TarsHeadeList:
@@ -1657,10 +1810,13 @@ public:
 						snprintf(s, sizeof(s), "invalid size, tag: %d, type: %d, size: %d", tag, headType, size);
 						throw TarsDecodeInvalidValue(s);
 					}
-					v.reserve(size);
-					v.resize(size);
+					if (v)
+						v->resize(size);
 					for (UInt32 i = 0; i < size; ++i)
-						read(v[i], 0);
+					{
+						Char ignored = 0;
+						read(v ? (*v)[i] : ignored, 0);
+					}
 				}
 					break;
 				default:
@@ -1678,6 +1834,8 @@ public:
 			throw TarsDecodeRequireNotExist(s);
 		}
 	}
+
+public:
 
 	template<typename T, typename Alloc>
 	void read(std::vector<T, Alloc>& v, uint8_t tag, bool isRequire = true)
@@ -1702,7 +1860,7 @@ public:
 					v.reserve(size);
 					v.resize(size);
 					for (UInt32 i = 0; i < size; ++i)
-						read(v[i], 0);
+						readListElement(v[i]);
 				}
 					break;
 				default:
@@ -2058,6 +2216,7 @@ template<typename WriterT = BufferWriter>
 class TarsOutputStream : public WriterT
 {
 public:
+	using WriterT::WriterT;
 	void writeUnknown(const std::string& s)
 	{
 		this->writeBuf(s.data(), s.size());
@@ -2339,7 +2498,9 @@ public:
 		Int32 n = (Int32)v.size();
 		write(n, 0);
 
-		TarsWriteTypeBuf(*this, v.data(), v.size());
+		using detail::splitByteListPayload;
+		if (!splitByteListPayload(static_cast<WriterT&>(*this), v.data()))
+			TarsWriteTypeBuf(*this, v.data(), v.size());
 	}
 
 	template<typename T>

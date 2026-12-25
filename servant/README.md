@@ -4,7 +4,7 @@ This project is the source code of the rpc implementation of the Tars framework 
 
 Directory |Features
 ------------------|----------------
-wup                   |Uniform communication protocol (tars/wup protocol) of rpc framework and codec implementation of protocol
+tup                   |Uniform communication protocol (tars/tup protocol) of rpc framework and codec implementation of protocol
 protocol              |The return code of the underlying communication defined by the rpc framework and the communication interface file that interacts with the framework underlying service
 servant/libservant    |Source code implementation of rpc framework
 jmem                  |Source code implementation of memory data structure component based on tars protocol

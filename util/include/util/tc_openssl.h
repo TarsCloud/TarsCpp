@@ -86,6 +86,9 @@ public:
 	 */
 	static shared_ptr<TC_OpenSSL> newSSL(const std::shared_ptr<TC_OpenSSL::CTX> &ctx);
 
+	// Enable peer verification and configure SNI for DNS names.
+	bool verifyServer(const string &host);
+
 	static void getMemData(BIO* bio, TC_NetWorkBuffer& buf);
 	static int doSSLRead(SSL* ssl, TC_NetWorkBuffer& out);
 

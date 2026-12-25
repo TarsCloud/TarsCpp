@@ -624,7 +624,7 @@ size_t TC_File::scanDir(const string &sFilePath, vector<string> &vtMatchFiles, F
 			if(iMaxSize > 0 && vtMatchFiles.size() >= (size_t)iMaxSize )
 			{
 				free(namelist[n]);
-				break;
+				continue;
 			}
 			else
 			{

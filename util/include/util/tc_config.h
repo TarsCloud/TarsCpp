@@ -338,6 +338,15 @@ public:
     */
     void setParamValue(const string &sName, const string &sValue);
 
+private:
+    // Returns true if the key was added to the domain.
+    bool insertOrAssignParamValue(const string &name, const string &value);
+    void appendTo(string &buffer, int depth) const;
+    void mergeParamsInto(TC_ConfigDomain *destination) const;
+    void mergeSubDomainInto(vector<TC_ConfigDomain*> &domains) const;
+    void validateSerializable() const;
+    static void closeDomain(vector<TC_ConfigDomain*> &domains, const string &name);
+
 protected:
 
     /**
@@ -654,6 +663,9 @@ Add domain. Add a domain under the current domain. If the sadddomain domain alre
     * @return the configuration string
     */
     string tostr() const;
+
+private:
+    void appendTo(string &buffer) const;
 
 protected:
     /**

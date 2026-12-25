@@ -296,6 +296,7 @@ public:
      * @param addr, 发送地址(注意如果udp server, 回包一定要指向客户端的地址, 其他情况可以不传入这个地址)
      */ 
     virtual ReturnStatus sendRequest(const shared_ptr<TC_NetWorkBuffer::Buffer> &buff, const TC_Socket::addr_type& addr = TC_Socket::addr_type());
+    ReturnStatus sendRequest(TC_NetWorkBuffer::SendSegments& segments, const TC_Socket::addr_type& addr);
 
     /**
      * 是否鉴权成功
@@ -452,6 +453,9 @@ protected:
 	/**
 	 * 检查连接超时
 	 */
+#if TARGET_PLATFORM_WINDOWS
+	void checkConnectError(int64_t deadline, int delay);
+#endif
 	void checkConnectTimeout();
 
     /** 
@@ -510,6 +514,49 @@ protected:
      * @return int
      */
     virtual int send(const void* buf, uint32_t len, uint32_t flag) = 0;
+    int sendPendingBuffers();
+    ReturnStatus flushPendingBuffers();
+
+public:
+    /**
+     * Begin deferring plain-TCP send flushes into `_sendBuffer` so multiple pipelined
+     * responses can be written in a single `sendmsg` (`iovec[64]`) syscall.
+     * Returns true if batching was activated or nested and requires a matching `endBatchSend()`.
+     */
+    bool beginBatchSend();
+
+    /**
+     * End batching and flush any accumulated buffers in `_sendBuffer`.
+     * When `triggerDrain` is true and a prior mid-batch flush hit EAGAIN (`_batchFull`),
+     * draining `_sendBuffer` to empty will invoke `_onRequestCallback` so edge-triggered
+     * epoll (EPOLLET) cannot stall queued messages.
+     */
+    ReturnStatus endBatchSend(bool triggerDrain = true);
+
+    struct BatchSendGuard
+    {
+        TC_Transceiver* trans;
+        bool active;
+        BatchSendGuard(TC_Transceiver* t, bool enable) : trans(t), active(false)
+        {
+            if (enable && trans != nullptr)
+                active = trans->beginBatchSend();
+        }
+        ReturnStatus finish(bool triggerDrain = true)
+        {
+            if (!active)
+                return eRetOk;
+            active = false;
+            return trans->endBatchSend(triggerDrain);
+        }
+        ~BatchSendGuard()
+        {
+            if (active)
+                trans->endBatchSend();
+        }
+    };
+
+protected:
 
     /*
      * 网络接收接口
@@ -578,6 +625,10 @@ protected:
      * 连接状态
      */
     ConnectStatus            _connStatus;
+
+    int                      _batchDepth = 0;
+    bool                     _batchFull = false;
+    bool                     _inEndBatchDrain = false;
 
     /*
      * openssl

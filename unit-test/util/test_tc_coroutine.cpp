@@ -6,6 +6,7 @@
 #include "util/tc_coroutine_queue.h"
 #include "util/tc_thread.h"
 #include "gtest/gtest.h"
+#include <chrono>
 
 using namespace tars;
 
@@ -38,21 +39,15 @@ public:
 
 	virtual void run()
 	{
-		int64_t at = TC_Common::now2ms();
-		int64_t lt = 0;
-		_scheduler->sleep(100);
-		lt = TC_Common::now2ms();
-		ASSERT_TRUE(lt - at >= 100 && lt - at <= 106);
-		at = lt;
-
-		_scheduler->sleep(100);
-		lt = TC_Common::now2ms();
-		ASSERT_TRUE(lt - at >= 100 && lt - at <= 106);
-		at = lt;
-
-		_scheduler->sleep(100);
-		lt = TC_Common::now2ms();
-		ASSERT_TRUE(lt - at >= 100 && lt - at <= 106);
+		for (int i = 0; i < 3; ++i)
+		{
+			const auto start = TC_Common::now2ms();
+			_scheduler->sleep(100);
+			const auto elapsed = TC_Common::now2ms() - start;
+			EXPECT_GE(elapsed, 100);
+			// Allow scheduling delays on shared and emulated hosts.
+			EXPECT_LT(elapsed, 200);
+		}
 	}
 };
 
@@ -63,39 +58,30 @@ public:
 
 	virtual void run()
 	{
-		int64_t lt, at;
-		int coroId = this->getScheduler()->getCoroutineId();
+		using Clock = std::chrono::steady_clock;
+		const auto coroId = getScheduler()->getCoroutineId();
 
+		for (bool selfActivate : {false, true})
 		{
+			Clock::time_point wake;
 			std::thread check([&]()
-			                  {
-				                  TC_Common::msleep(500);
+			{
+				TC_Common::msleep(500);
+				wake = Clock::now();
+				if (selfActivate)
+					_scheduler->notify();
+				else
+					_scheduler->put(coroId);
+			});
 
-				                  this->_scheduler->put(coroId);
-			                  });
-
-			at = TC_Common::now2ms();
-			lt = 0;
-			_scheduler->yield(false);
-			lt = TC_Common::now2ms();
-
-			ASSERT_TRUE(lt - at >= 500 && lt - at <= 506);
-
+			_scheduler->yield(selfActivate);
+			const auto resumed = Clock::now();
 			check.join();
-		}
 
-		{
-			std::thread check([&]()
-			                  {
-				                  TC_Common::msleep(500);
-
-				                  this->_scheduler->notify();
-			                  });
-			at = lt;
-			_scheduler->yield(true);
-			lt = TC_Common::now2ms();
-			ASSERT_TRUE(lt - at >= 500 && lt - at <= 506);
-			check.join();
+			// Measure from the actual wakeup, allowing for a busy test host.
+			// A missed notify would resume only after the 1 s poll timeout.
+			EXPECT_TRUE(resumed >= wake);
+			EXPECT_LT(std::chrono::duration_cast<std::chrono::milliseconds>(resumed - wake).count(), 250);
 		}
 	}
 };

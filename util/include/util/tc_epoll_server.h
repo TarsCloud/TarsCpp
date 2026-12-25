@@ -196,8 +196,15 @@ public:
         inline const TC_Socket::addr_type& addr() const      { return _addr; }
         inline const string & ip() const   { parseIpPort(); return _ip; }
         inline uint16_t port() const       { parseIpPort(); return _port; }
-        inline vector<char> & buffer()     { return _rbuffer; }
-        inline const vector<char> & buffer() const { return _rbuffer; }
+        vector<char>& buffer() { materializeBuffer(); return _rbuffer; }
+        const vector<char>& buffer() const { materializeBuffer(); return _rbuffer; }
+        void setBufferSlice(TC_NetWorkBuffer::BufferSlice slice) { _bufferSlice = std::move(slice); }
+        std::pair<const char*, size_t> bufferView() const
+        {
+            if (_bufferSlice)
+                return {_bufferSlice.data, _bufferSlice.size};
+            return {_rbuffer.data(), _rbuffer.size()};
+        }
         inline int64_t recvTimeStamp() const { return _recvTimeStamp/1000; }
         inline int64_t recvTimeStampUs() const { return _recvTimeStamp; }
         inline bool isOverload() const     { return _isOverload; }
@@ -219,8 +226,8 @@ public:
         inline BindAdapterPtr adapter()  { return _adapter.lock(); }
         inline int closeType() const       { return _closeType; }
         inline void setCloseType(int closeType) { _closeType = closeType; }
-        inline shared_ptr<SendContext> createSendContext()     { return std::make_shared<SendContext>(shared_from_this(), 's'); }
-        inline shared_ptr<SendContext> createCloseContext()    { return std::make_shared<SendContext>(shared_from_this(), 'c'); }
+        inline shared_ptr<SendContext> createSendContext()     { return makePooledShared<SendContext>(shared_from_this(), 's'); }
+        inline shared_ptr<SendContext> createCloseContext()    { return makePooledShared<SendContext>(shared_from_this(), 'c'); }
     protected:
         void parseIpPort() const;
     protected:
@@ -231,7 +238,18 @@ public:
         mutable uint16_t _port;           /**远程连接的端口*/
         int _fd;                /*保存产生该消息的fd，用于回包时选择网络线程*/
         weak_ptr<BindAdapter> _adapter;        /**标识哪一个adapter的消息*/
-        vector<char> _rbuffer;        /**接收的内容*/
+        void materializeBuffer() const
+        {
+            if (_bufferSlice)
+            {
+                std::call_once(_materializeBuffer, [this] {
+                    _rbuffer.assign(_bufferSlice.data, _bufferSlice.data + _bufferSlice.size);
+                });
+            }
+        }
+        mutable std::once_flag _materializeBuffer;
+        TC_NetWorkBuffer::BufferSlice _bufferSlice;
+        mutable vector<char> _rbuffer;        /**接收的内容*/
         bool _isOverload = false;     /**是否已过载 */
         bool _isClosed = false;       /**是否已关闭*/
         int _closeType;     /*如果是关闭消息包，则标识关闭类型,0:表示客户端主动关闭；1:服务端主动关闭;2:连接超时服务端主动关闭*/
@@ -248,12 +266,34 @@ public:
         SendContext(const shared_ptr<RecvContext> & context, char cmd)
                 : _context(context), _cmd(cmd)
         {
-            _sbuffer = std::make_shared<TC_NetWorkBuffer::Buffer>();
         }
 
         inline const shared_ptr<RecvContext> & getRecvContext() { return _context; }
-        inline void setBuffer(const shared_ptr<TC_NetWorkBuffer::Buffer>& buff) { _sbuffer = buff; }
-        inline const shared_ptr<TC_NetWorkBuffer::Buffer> & buffer() { return _sbuffer; }
+        inline void setBuffer(const shared_ptr<TC_NetWorkBuffer::Buffer>& buff) { _segments.reset(); _sbuffer = buff; }
+        inline const shared_ptr<TC_NetWorkBuffer::Buffer> & buffer()
+        {
+            if (!_sbuffer)
+            {
+                _sbuffer = TC_NetWorkBuffer::Buffer::makePooled();
+            }
+            return _sbuffer;
+        }
+        inline const shared_ptr<TC_NetWorkBuffer::Buffer> & bufferRaw() const { return _sbuffer; }
+        void setSegments(TC_NetWorkBuffer::SendSegments segments)
+        {
+            _segments.reset(new TC_NetWorkBuffer::SendSegments(std::move(segments)));
+        }
+        TC_NetWorkBuffer::SendSegments* segments() const { return _segments.get(); }
+        size_t length() const
+        {
+            if (!_segments)
+                return _sbuffer ? _sbuffer->length() : 0;
+            size_t size = 0;
+            for (const auto& segment : *_segments)
+                if (segment)
+                    size += segment->length();
+            return size;
+        }
         inline char cmd() const        { return _cmd; }
         inline uint32_t uid() const    { return _context->uid(); }
         inline int fd() const          { return _context->fd(); }
@@ -265,6 +305,7 @@ public:
     protected:
         shared_ptr<RecvContext>              _context;
         char _cmd;                                            /**send包才有效, 命令:'c',关闭fd; 's',有数据需要发送*/
+        std::unique_ptr<TC_NetWorkBuffer::SendSegments> _segments;
         shared_ptr<TC_NetWorkBuffer::Buffer> _sbuffer;        /**发送的内容*/
     };
 
@@ -315,6 +356,8 @@ public:
              */
             inline bool pop_front(shared_ptr<RecvContext> &data) { return _rbuffer.pop_front(data, 0, false); }
 
+            inline size_t pop_batch(deque<shared_ptr<RecvContext>> &out, size_t maxCount) { return _rbuffer.pop_front_batch(out, maxCount); }
+
 			inline size_t size(){ return _rbuffer.size(); }
 
         protected:
@@ -357,6 +400,8 @@ public:
          * @return
          */
         bool pop(uint32_t handleIndex, shared_ptr<RecvContext> &data);
+
+        size_t popBatch(uint32_t handleIndex, deque<shared_ptr<RecvContext>> &out, size_t maxCount);
 
         /**
          * 是否开启队列模式
@@ -410,6 +455,8 @@ public:
         inline void setWaitTime(uint32_t iWaitTime) { _iWaitTime = iWaitTime; }
 
     protected:
+
+        void notifyScheduler(uint32_t uid);
 
         inline size_t index(size_t handleIndex) { return handleIndex % _threadDataQueue.size(); }
 
@@ -1229,6 +1276,10 @@ public:
          * @param pp
          */
         void setProtocol(const TC_NetWorkBuffer::protocol_functor & pf, int iHeaderLen = 0, const header_filter_functor & hf = echo_header_filter);
+        void setProtocolWithSlice(const TC_NetWorkBuffer::protocol_functor& pf,
+                                  TC_NetWorkBuffer::slice_protocol_functor slice);
+        TC_NetWorkBuffer::slice_protocol_functor getSliceProtocol() const { return _sliceProtocol; }
+
 
         /**
          * 获取协议解析器
@@ -1489,6 +1540,7 @@ public:
          * 协议解析
          */
         TC_NetWorkBuffer::protocol_functor _pf;
+        TC_NetWorkBuffer::slice_protocol_functor _sliceProtocol = nullptr;
 
         /**
          * 首个数据包包头过滤

@@ -17,7 +17,7 @@
 
 
 #if TARGET_PLATFORM_WINDOWS
-#include <Windows.h>
+#include <windows.h>
 #endif
 
 namespace tars

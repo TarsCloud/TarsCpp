@@ -20,9 +20,45 @@
 #include <sstream>
 #include <iostream>
 #include <iomanip>
+#include <fstream>
+#include <iterator>
 
 namespace tars
 {
+
+namespace
+{
+
+string xmlNodePath(const string &path, const string &name)
+{
+    if (path.empty())
+        return name;
+    if (name.empty())
+        return path;
+    return path + "/" + name;
+}
+
+bool splitXmlPath(const string &path, vector<string> &parts)
+{
+    parts.clear();
+    if (path.empty())
+        return true;
+
+    size_t begin = path[0] == '/' ? 1 : 0;
+    while (begin < path.size())
+    {
+        size_t end = path.find('/', begin);
+        if (end == string::npos)
+            end = path.size();
+        if (end == begin)
+            return false;
+        parts.push_back(path.substr(begin, end - begin));
+        begin = end + 1;
+    }
+    return path[path.size() - 1] != '/';
+}
+
+}
 
 #define FILTER_SPACE  while(isspace((int)reader.get())) {reader.skip();}
 #define FILTER_NODENAME  while(lookup_node_name[(int)reader.get()]) {reader.skip();}
@@ -73,13 +109,13 @@ const unsigned char lookup_node_name[256] =
 //};
 
 // Text (i.e. PCDATA) that does not require processing when ws normalization is disabled
-// (anything but < \0 &)
+// (anything but < and \0; '&' is handled as an entity below)
 const unsigned char lookup_text_pure_no_ws[256] =
 {
   // 0   1   2   3   4   5   6   7   8   9   A   B   C   D   E   F
      0,  1,  1,  1,  1,  1,  1,  1,  1,  1,  1,  1,  1,  1,  1,  1,  // 0
      1,  1,  1,  1,  1,  1,  1,  1,  1,  1,  1,  1,  1,  1,  1,  1,  // 1
-     1,  1,  1,  1,  1,  1,  0,  1,  1,  1,  1,  1,  1,  1,  1,  1,  // 2
+     1,  1,  1,  1,  1,  1,  1,  1,  1,  1,  1,  1,  1,  1,  1,  1,  // 2
      1,  1,  1,  1,  1,  1,  1,  1,  1,  1,  1,  1,  0,  1,  1,  1,  // 3
      1,  1,  1,  1,  1,  1,  1,  1,  1,  1,  1,  1,  1,  1,  1,  1,  // 4
      1,  1,  1,  1,  1,  1,  1,  1,  1,  1,  1,  1,  1,  1,  1,  1,  // 5
@@ -168,6 +204,178 @@ XmlValuePtr TC_Xml::getValue(const vector<char>& buf)
 
     FILTER_SPACE;
     return getNode(reader);
+}
+
+XmlNode::XmlNode()
+{
+}
+
+XmlNode::XmlNode(const XmlValuePtr &value, const string &path, const string &name)
+: _value(value), _path(path), _name(name)
+{
+}
+
+bool XmlNode::exists() const
+{
+    return static_cast<bool>(_value);
+}
+
+bool XmlNode::isText() const
+{
+    return exists() && _value->getType() == eXmlTypeString;
+}
+
+bool XmlNode::isElement() const
+{
+    return exists() && _value->getType() == eXmlTypeObj;
+}
+
+bool XmlNode::isArray() const
+{
+    return exists() && _value->getType() == eXmlTypeArray;
+}
+
+bool XmlNode::isCData() const
+{
+    return isText() && XmlValueStringPtr::dynamicCast(_value)->cdata;
+}
+
+size_t XmlNode::size() const
+{
+    if (!exists())
+        return 0;
+    if (isArray())
+        return XmlValueArrayPtr::dynamicCast(_value)->value.size();
+    if (isElement())
+        return XmlValueObjPtr::dynamicCast(_value)->value.size();
+    return 0;
+}
+
+XmlNode XmlNode::operator[](const string &name) const
+{
+    if (!isElement())
+        return missing(xmlNodePath(_path, name), name);
+
+    XmlValueObjPtr object = XmlValueObjPtr::dynamicCast(_value);
+    map<string, XmlValuePtr>::const_iterator it = object->value.find(name);
+    if (it == object->value.end())
+        return missing(xmlNodePath(_path, name), name);
+    return XmlNode(it->second, xmlNodePath(_path, name), name);
+}
+
+XmlNode XmlNode::operator[](size_t index) const
+{
+    if (!isArray())
+        return missing(_path + "[" + TC_Common::tostr(index) + "]", _name);
+
+    XmlValueArrayPtr array = XmlValueArrayPtr::dynamicCast(_value);
+    if (index >= array->value.size())
+        return missing(_path + "[" + TC_Common::tostr(index) + "]", _name);
+    return XmlNode(array->value[index], _path + "[" + TC_Common::tostr(index) + "]", _name);
+}
+
+XmlNode XmlNode::at(const string &name) const
+{
+    XmlNode result = (*this)[name];
+    if (!result.exists())
+    {
+        throw TC_Xml_Exception("XML node not found: " + xmlNodePath(_path, name));
+    }
+    return result;
+}
+
+XmlNode XmlNode::at(size_t index) const
+{
+    XmlNode result = (*this)[index];
+    if (!result.exists())
+    {
+        throw TC_Xml_Exception("XML array index out of range: " + _path + "[" + TC_Common::tostr(index) + "]");
+    }
+    return result;
+}
+
+XmlNode XmlNode::atPath(const vector<string> &path) const
+{
+    return atPath(path, true);
+}
+
+XmlNode XmlNode::getPath(const vector<string> &path) const
+{
+    return atPath(path, false);
+}
+
+XmlNode XmlNode::atPath(const string &path) const
+{
+    vector<string> parts;
+    if (!splitXmlPath(path, parts))
+        throw TC_Xml_Exception("Invalid XML path: " + path);
+    return atPath(parts, true);
+}
+
+XmlNode XmlNode::getPath(const string &path) const
+{
+    vector<string> parts;
+    if (!splitXmlPath(path, parts))
+        return XmlNode();
+    return atPath(parts, false);
+}
+
+XmlNode XmlNode::atPath(const vector<string> &path, bool strict) const
+{
+    XmlNode result = *this;
+    for (vector<string>::const_iterator it = path.begin(); it != path.end(); ++it)
+    {
+        result = strict ? result.at(*it) : result[*it];
+        if (!strict && !result.exists())
+            return result;
+    }
+    return result;
+}
+
+XmlNode XmlNode::missing(const string &path, const string &name) const
+{
+    return XmlNode(XmlValuePtr(), path, name);
+}
+
+string XmlNode::asString(const string &defaultValue) const
+{
+    if (!exists())
+        return defaultValue;
+    if (!isText())
+        throw TC_Xml_Exception("XML node is not text: " + _path);
+    return XmlValueStringPtr::dynamicCast(_value)->value;
+}
+
+string XmlNode::toXml(bool declaration) const
+{
+    if (!exists())
+        return string();
+    if (_name.empty())
+        return TC_Xml::writeValue(_value, declaration);
+
+    XmlValueObjPtr object = new XmlValueObj();
+    object->value[_name] = _value;
+    return TC_Xml::writeValue(object, declaration);
+}
+
+XmlNode TC_Xml::parse(const string &str)
+{
+    return XmlNode(getValue(str), string(), string());
+}
+
+XmlNode TC_Xml::parse(const vector<char> &buf)
+{
+    return XmlNode(getValue(buf), string(), string());
+}
+
+XmlNode TC_Xml::parseFile(const string &fileName)
+{
+    ifstream file(fileName.c_str(), ios::in | ios::binary);
+    if (!file)
+        throw TC_Xml_Exception("Failed to open XML file: " + fileName);
+
+    vector<char> buffer((istreambuf_iterator<char>(file)), istreambuf_iterator<char>());
+    return parse(buffer);
 }
 
 XmlValuePtr TC_Xml::getNode(BufferXmlReader& reader, const string& nodename)
@@ -375,6 +583,11 @@ XmlValueStringPtr TC_Xml::getValue(BufferXmlReader& reader)
             }
             p->value.append(text);
         }
+
+        if (reader.get() == '&')
+        {
+            XML_PARSE_ERROR("invalid XML entity");
+        }
     }
     while(reader.read() != '>');
     return p;
@@ -529,8 +742,9 @@ void TC_Xml::writeArray(std::ostream& os, const string& name, const XmlValuePtr&
 void TC_Xml::writeEChar(std::ostream& os, const string& data)
 {
     string s(data);
+    s = TC_Common::replace(s, "&", "&amp;");
     s = TC_Common::replace(s, "<", "&lt;");
-    s = TC_Common::replace(s, ">", "&lt;");
+    s = TC_Common::replace(s, ">", "&gt;");
     s = TC_Common::replace(s, "\'", "&apos;");
     s = TC_Common::replace(s, "\"", "&quot;");
     os << s;

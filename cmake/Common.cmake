@@ -1,6 +1,6 @@
 
 
-set(TARS_VERSION "3.0.22")
+set(TARS_VERSION "3.0.25")
 add_definitions(-DTARS_VERSION="${TARS_VERSION}")
 
 set(CMAKE_VERBOSE_MAKEFILE off)
@@ -117,6 +117,8 @@ IF (WIN32)
 ENDIF ()
 
 #-------------------------------------------------------------
+include("${CMAKE_CURRENT_LIST_DIR}/CheckTarsc.cmake")
+include("${CMAKE_CURRENT_LIST_DIR}/../servant/makefile/tars-compiler.cmake")
 set(TARS2CPP "${CMAKE_BINARY_DIR}/bin/tars2cpp" CACHE STRING "set tars2cpp")
 
 message("----------------------------------------------------")

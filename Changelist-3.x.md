@@ -1,3 +1,88 @@
+# v3.0.25 (2026-12-18)
+
+- Use signed tarsc v1.1.2 for tars2cpp and tars2case. Remove the tarsparse, Bison and Flex build dependencies. Fix signed integer decoding on ARM64, Windows socket shutdown and concurrent RPC callbacks.
+- tars2cpp 和 tars2case 使用签名版 tarsc v1.1.2，构建不再依赖 tarsparse、Bison 和 Flex。修复 ARM64 有符号整数解码、Windows 套接字退出及 RPC 并发回调问题。
+
+# v3.0.24 20261215
+## en
+
+### Added
+- Add WebSocket client sessions to TC_HttpAsync with text and binary messages.
+- Add a dependency-free YAML parser and JsonNode and XmlNode convenience APIs.
+
+### Changed
+- Reduce allocations and copies in TARS/TUP decoding, HTTP parsing and large TCP responses.
+- Batch server queue reads and TCP sends, and reuse objects in thread-local pools.
+- Improve TC_Config parsing, lookups and tree merging. Save pending logs locally on shutdown.
+- Rebuild applications and dependent libraries together. Public class layouts, including TC_HttpAsync and TC_NetWorkBuffer, have changed.
+
+### Fixed
+- Fix consistent-hash lookup at the largest hash value and retain GCC 4.8 compatibility for snapshot access.
+- Fix Linux clock synchronization and edge-triggered event draining.
+- Report RPC connection errors promptly and avoid request ID collisions in concurrent TUP forwarding.
+- Fix JSON number conversions, including subnormal values and underflow on macOS, and double-field decoding.
+- Build protoc before generating gRPC example sources during parallel builds.
+
+## cn
+
+### 新增
+- TC_HttpAsync 新增 WebSocket 客户端，支持文本和二进制消息。
+- 新增无第三方依赖的 YAML 解析器，以及 JsonNode 和 XmlNode 便捷接口。
+
+### 变更
+- 减少 TARS/TUP 解码、HTTP 解析和 TCP 大包回包时的内存分配和复制。
+- 服务端支持批量出队、TCP 攒批发送和线程本地对象池复用。
+- 优化 TC_Config 解析、查询和配置树合并，退出时将待发送日志保存到本地。
+- 升级时请一并重新编译应用和依赖库。TC_HttpAsync、TC_NetWorkBuffer 等公共类的内存布局已变化。
+
+### 修复
+- 修复一致性哈希查找最大哈希值时的越界问题，快照访问兼容 GCC 4.8。
+- 修复 Linux 时钟同步竞争和边缘触发事件未完全排空的问题。
+- RPC 连接出错时及时返回，避免 TUP 并发转发时请求编号冲突。
+- 修复 JSON 数值转换及 double 字段解码问题，正确处理 macOS 上的非规格化数和浮点下溢。
+- 修复并行构建 gRPC 示例时 protoc 尚未就绪的问题。
+
+# v3.0.23 20260914
+## en
+
+### Added
+- feat: add WebSocket protocol and WebSocket server demo
+- feat: add communicator signal-ignore support and define separate server/client SIGINT ownership
+- feat: add AppCache clear and normal locator-key handling
+
+### Changed
+- change: improve stress demo client with asynchronous requests and updated server configuration
+- change: update third-party dependency sources and compiler/build configuration compatibility
+- change: update Windows and macOS support, including HTTP server creation and file APIs
+
+### Fixed
+- fix: avoid communicator and epoll lifecycle races that could cause deadlocks or crashes
+- fix: make consistent-hash snapshot reads unambiguous and remove coroutine race conditions
+- fix: fix HTTP HEAD responses with content length but no body
+- fix: fix file scanning, hidden-file removal, and directory handling across platforms
+- fix: fix MySQL client compilation and static-library usage on Windows and newer GCC versions
+- fix: address tc_thread_pool, tc_timer, tc_http, tc_socket, and generated parser/tooling issues
+
+## cn
+
+### 新增
+- feat: 新增 WebSocket 协议及 WebSocket 服务端示例
+- feat: 通信器增加信号忽略支持，明确服务端和客户端的 SIGINT 归属
+- feat: AppCache 增加清理及普通 locator key 处理能力
+
+### 变更
+- change: 更新压力测试客户端异步请求能力及服务端配置
+- change: 更新第三方依赖来源及编译、构建兼容性配置
+- change: 完善 Windows、macOS 支持，包括 HTTP 服务创建和文件 API
+
+### 修复
+- fix: 修复通信器和 epoll 生命周期竞态导致的死锁或崩溃问题
+- fix: 修复一致性 Hash 快照读取语义及协程竞态问题
+- fix: 修复 HTTP HEAD 响应声明 content length 但没有 body 时的超时问题
+- fix: 修复跨平台文件扫描、隐藏文件删除和目录处理问题
+- fix: 修复 Windows 及新版 GCC 下 MySQL 客户端编译和静态库使用问题
+- fix: 修复 tc_thread_pool、tc_timer、tc_http、tc_socket 及生成解析工具相关问题
+
 # v3.0.22 20251028
 ## en
 - feat: tars2node support include

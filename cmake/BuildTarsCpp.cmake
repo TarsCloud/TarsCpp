@@ -24,11 +24,7 @@ macro(build_tars_server MODULE DEPS)
             set(CUR_TARS_GEN ${PATH}/${TARS_H})
             LIST(APPEND TARS_LIST_DEPENDS ${CUR_TARS_GEN})
             
-            add_custom_command(OUTPUT ${CUR_TARS_GEN}
-                    WORKING_DIRECTORY ${PATH}
-                    DEPENDS ${TARS2CPP} ${TARS_SRC}
-                    COMMAND ${TARS2CPP} ${TARS_SRC}
-                    COMMENT "${TARS2CPP} ${TARS_SRC}")
+            tars_generate_header("${TARS_SRC}" "${CUR_TARS_GEN}")
 
             list(APPEND CLEAN_LIST ${PATH}/${TARS_H})
 
@@ -59,7 +55,7 @@ macro(build_tars_server MODULE DEPS)
 
             add_custom_command(OUTPUT ${CUR_PB_GEN}
                     WORKING_DIRECTORY ${PATH}
-                    DEPENDS ${PROTO2TARS} ${_PROTOBUF_PROTOC}
+                    DEPENDS ${PB_SRC} ADD_${LIB_PROTOBUF}
                     COMMAND ${_PROTOBUF_PROTOC} -I "${PATH}"
                                 "${PB_SRC}" --cpp_out "${PATH}"
                     COMMENT "${_PROTOBUF_PROTOC} ${PB_SRC} ${PATH} ${CUR_PB_GEN}")

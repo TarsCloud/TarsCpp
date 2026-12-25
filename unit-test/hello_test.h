@@ -4,6 +4,7 @@
 #include "gtest/gtest.h"
 #include "certs.h"
 
+#include <cstdlib>
 #include <mutex>
 #include <iostream>
 
@@ -66,7 +67,7 @@ struct ClientHelloCallback : public HelloPrxCallback
 	{
 	}
 
-	ClientHelloCallback(HelloPrx prx, std::atomic<int> &count) : _prx(prx), callback_count(count)
+	explicit ClientHelloCallback(HelloPrx prx) : _prx(prx), callback_count(nestedCalls)
 	{
 	}
 
@@ -113,6 +114,7 @@ struct ClientHelloCallback : public HelloPrxCallback
 	int     cur;
 	int     count;
 	string  buffer;
+	std::atomic<int> nestedCalls{0};
 	std::atomic<int> &callback_count;
 
 };
@@ -132,19 +134,20 @@ struct HelloHttpCallback : public HttpCallback
 			ASSERT_TRUE(rsp->getContent() == _buff);
 		}();
 
-		callback_count++;
-
 		if(cur == count-1)
 		{
 			int64_t cost = TC_Common::now2us() - start;
 			LOG_CONSOLE_DEBUG << "count:" << count << ", " << cost << " us, avg:" << 1.*cost/count << "us" << endl;
 		}
+		++callback_count;
 		return 0;
 	}
 
 	virtual int onHttpResponseException(int expCode)
 	{
-		LOG_CONSOLE_DEBUG << "onHttpResponseException expCode:" << expCode << endl;
+		// Exceptions are terminal callbacks too. Fail the test without stranding the waiter.
+		ADD_FAILURE() << "HTTP request " << cur << " failed with " << expCode;
+		++callback_count;
 		return 0;
 	}
 
@@ -204,6 +207,15 @@ public:
 
 	virtual void SetUp()
 	{
+		if (const char* value = std::getenv("TARS_TEST_RPC_COUNT"))
+		{
+			char* end = nullptr;
+			const long count = std::strtol(value, &end, 10);
+			ASSERT_TRUE(end != value && *end == 0 && count >= 2 && count <= 1000)
+				<< "TARS_TEST_RPC_COUNT must be between 2 and 1000";
+			_count = static_cast<int>(count);
+			RecordProperty("rpc_count", _count);
+		}
 		_buffer.assign(100, 'a');
 
 		_conf = CONFIG();
@@ -275,6 +287,12 @@ public:
 	{
 #if TARGET_PLATFORM_WINDOWS
         return 0;
+#elif TARGET_PLATFORM_LINUX
+        // Count the test process, not the shell started by popen. Exclude
+        // the directory descriptor opened by scandir itself.
+        vector<string> files;
+        const auto count = TC_File::scanDir("/proc/self/fd", files);
+        return count ? static_cast<int>(count - 1) : -1;
 #else
         // 使用 shell 命令 "lsof" 获取已使用的文件句柄数量
         FILE* file = popen("lsof -p $$ | wc -l", "r");
@@ -317,7 +335,7 @@ public:
 
 	void testReconnect(Communicator *comm, const string &adapter = "PushAdapter");
 
-	void checkWup();
+	void checkTup();
 
 	void checkSyncHttp(Communicator *comm, const string &adapter = "HttpAdapter", bool close = false);
 
@@ -339,7 +357,7 @@ public:
 
 	void checkTransASyncSync(Communicator *comm);
 
-	void checkWupTransSync(Communicator *comm);
+	void checkTupTransSync(Communicator *comm);
 
 	void checkSyncTimeout(Communicator *comm);
 

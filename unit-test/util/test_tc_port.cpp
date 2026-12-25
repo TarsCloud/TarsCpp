@@ -29,13 +29,11 @@ public:
 
 TEST_F(UtilPortTest, testExec)
 {
-	string err;
-   	string result = TC_Port::exec("ls '*.txt'", err);
-   	cout << result << endl;
-
-    string out = TC_Port::exec(("file " + TC_File::getExePath()).c_str());
-
-    cout << out << endl;
+    string err;
+    const string result = TC_Port::exec("echo tars-exec", err);
+    EXPECT_TRUE(err.empty()) << err;
+    EXPECT_EQ("tars-exec", TC_Common::trim(result));
+    EXPECT_EQ("tars-output", TC_Common::trim(TC_Port::exec("echo tars-output")));
 }
 
 TEST_F(UtilPortTest, testGetPidMemUsed)
@@ -51,14 +49,19 @@ TEST_F(UtilPortTest, testGetPidStartTime)
     int64_t t = TC_Port::getPidStartTime(TC_Port::getpid());
     cout << "testGetPidStartTime:" << t << endl;
 
-    ASSERT_TRUE(t >= time(NULL));
+    ASSERT_GT(t, 0);
+    ASSERT_LE(t, time(NULL));
 }
 
 TEST_F(UtilPortTest, testGetUPTime)
 {
     time_t t = TC_Port::getUPTime();
     cout << "testGetUPTime:" << (time(NULL)-t)/60/60/24 << "day" << endl;
-    ASSERT_TRUE(t > 0);
+    ASSERT_GT(t, 0);
+#if TARGET_PLATFORM_WINDOWS
+    const auto boot = time(nullptr) - static_cast<time_t>(GetTickCount64() / 1000);
+    EXPECT_NEAR(static_cast<double>(boot), static_cast<double>(t), 1.0);
+#endif
 }
 
 TEST_F(UtilPortTest, testGetSystemMemInfo)
@@ -157,7 +160,12 @@ TEST_F(UtilPortTest, unicodeUtf8ExecutableAndWorkingDirectory)
 
 TEST_F(UtilPortTest, testGetCpuLoad)
 {
-    cout << "cpu load:" << TC_Port::getCpuLoad(500) << endl;
+    const double load = TC_Port::getCpuLoad(500);
+    cout << "cpu load:" << load << endl;
+#if TARGET_PLATFORM_WINDOWS
+    // PDH may be unavailable, in which case the API must report failure.
+    EXPECT_TRUE(load == -1 || load == 0 || (std::isnormal(load) && load > 0 && load <= 100)) << load;
+#endif
 }
 
 #if TARGET_PLATFORM_WINDOWS
@@ -186,12 +194,16 @@ TEST_F(UtilPortTest, testGetCommandline)
 
     string cmdStr = TC_Common::tostr(cmdLine.begin(), cmdLine.end(), " ");
     cout << cmdStr << endl;
-    ASSERT_TRUE(cmdStr.find("unit-test") != string::npos);
+    const string exe = TC_File::extractFileName(TC_File::getExePath());
+    ASSERT_FALSE(exe.empty());
+    EXPECT_NE(string::npos, cmdStr.find(exe));
 }
 
 TEST_F(UtilPortTest, testGetPidsByCmdline)
 {
-    vector<int64_t> pids = TC_Port::getPidsByCmdline("unit-test", false);
+    const string exe = TC_File::extractFileName(TC_File::getExePath());
+    ASSERT_FALSE(exe.empty());
+    vector<int64_t> pids = TC_Port::getPidsByCmdline(exe, false);
 
     cout << TC_Common::tostr(pids.begin(), pids.end(), ", ") << endl;
 

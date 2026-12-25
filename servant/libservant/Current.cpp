@@ -15,6 +15,7 @@
  */
 
 #include "servant/Current.h"
+#include "util/tc_thread_storage.h"
 #include "servant/ServantHandle.h"
 #include "servant/BaseF.h"
 #include "servant/Application.h"
@@ -23,6 +24,36 @@
 
 namespace tars
 {
+namespace
+{
+struct CurrentPool
+{
+    static constexpr size_t MAX_CACHED = 64;
+    std::vector<Current*> items;
+    bool alive = true;
+
+    CurrentPool()
+    {
+        items.reserve(32);
+    }
+
+    ~CurrentPool()
+    {
+        alive = false;
+        for (Current* p : items)
+        {
+            delete p;
+        }
+        items.clear();
+    }
+
+    static CurrentPool& instance()
+    {
+        return detail::threadValue<CurrentPool>();
+    }
+};
+} // namespace
+
 //////////////////////////////////////////////////////////////////
 Current::Current(const shared_ptr<ServantHandle> & pServantHandle)
     : _servantHandle(pServantHandle)
@@ -30,8 +61,73 @@ Current::Current(const shared_ptr<ServantHandle> & pServantHandle)
     , _ret(0)
 //    , _reportStat(true)
     , _traceCall(false)
-
+    , _ownerTid(detail::currentTlsPoolTid())
 {
+}
+
+CurrentPtr Current::acquire(const shared_ptr<ServantHandle> &pServantHandle)
+{
+    auto& pool = CurrentPool::instance();
+    Current* p = nullptr;
+    if (pool.alive && !pool.items.empty())
+    {
+        p = pool.items.back();
+        pool.items.pop_back();
+        p->_servantHandle = pServantHandle;
+        p->_response = true;
+        p->_ret = 0;
+        p->_isTars = false;
+        p->_traceCall = false;
+    }
+    else
+    {
+        p = new Current(pServantHandle);
+    }
+#ifdef TARS_STD_SHARED_PTR
+    return CurrentPtr(p, [](Current* c) { if (c) c->destroySelf(); });
+#else
+    return CurrentPtr(p);
+#endif
+}
+
+void Current::destroySelf()
+{
+    if (_ownerTid == detail::currentTlsPoolTid())
+    {
+        auto& pool = CurrentPool::instance();
+        if (pool.alive && pool.items.size() < CurrentPool::MAX_CACHED)
+        {
+            _data.reset();
+            _servantHandle.reset();
+            _request.resetDefautlt();
+            if (_request.sBuffer.capacity() > 4096)
+            {
+                vector<char>().swap(_request.sBuffer);
+            }
+            if (!_responseContext.empty())
+            {
+                _responseContext.clear();
+            }
+            if (!_cookie.empty())
+            {
+                _cookie.clear();
+            }
+            if (!_traceKey.empty())
+            {
+                _traceKey.clear();
+            }
+            _reqTime.setDispatchTimeStamp(0);
+            _reqTime.setFinishTimeStamp(0);
+            _response = true;
+            _ret = 0;
+            _isTars = false;
+            _traceCall = false;
+            resetRefCount();
+            pool.items.push_back(this);
+            return;
+        }
+    }
+    delete this;
 }
 
 Current::~Current()
@@ -188,7 +284,8 @@ void Current::initialize(const shared_ptr<TC_EpollServer::RecvContext> &data)
 
     if (_isTars)
     {
-        initialize(_data->buffer());
+        const auto body = _data->bufferView();
+        initialize(body.first, body.second);
     }
     else
     {
@@ -203,11 +300,11 @@ void Current::initializeClose(const shared_ptr<TC_EpollServer::RecvContext> &dat
     _request.sServantName = this->_servantHandle->getServant()->getName();
 }
 
-void Current::initialize(const vector<char>& sRecvBuffer)
+void Current::initialize(const char* buffer, size_t length)
 {
     TarsInputStream<BufferReader> is;
 
-    is.setBuffer(sRecvBuffer.data(), sRecvBuffer.size());
+    is.setBuffer(buffer, length);
 
     _request.readFrom(is);
 }
@@ -229,7 +326,7 @@ void Current::sendResponse(int iRet, const vector<char> &buff)
 
 	ResponsePacket response;
 	response.sBuffer = buff;
-	sendResponse(iRet, response, {}, "");
+	sendResponseImpl(iRet, response, {}, "", true);
 }
 
 void Current::sendResponse(int iRet, const string &buff)
@@ -242,7 +339,7 @@ void Current::sendResponse(int iRet, const string &buff)
 
     ResponsePacket response;
     response.sBuffer.assign(buff.begin(), buff.end());
-    sendResponse(iRet, response, {}, "");
+    sendResponseImpl(iRet, response, {}, "", true);
 }
 
 void Current::sendResponse(int iRet)
@@ -255,17 +352,60 @@ void Current::sendResponse(int iRet, tars::TarsOutputStream<tars::BufferWriterVe
 {
 	ResponsePacket response;
 	os.swap(response.sBuffer);
-	sendResponse(iRet, response, {}, "");
+	sendResponseImpl(iRet, response, {}, "", true);
 }
 
 void Current::sendResponse(int iRet, tup::UniAttribute<tars::BufferWriterVector, tars::BufferReader>& attr)
 {
 	ResponsePacket response;
 	attr.encode(response.sBuffer);
-	sendResponse(iRet, response, {}, "");
+	sendResponseImpl(iRet, response, {}, "", true);
 }
 
 void Current::sendResponse(int iRet, ResponsePacket &response,  const map<string, string>& status, const string & sResultDesc)
+{
+    sendResponseImpl(iRet, response, status, sResultDesc, false);
+}
+
+namespace
+{
+template<typename Packet>
+void encodeResponse(TC_EpollServer::SendContext& send, Packet& packet, bool useSegments)
+{
+    if (useSegments)
+    {
+        send.setSegments(ProxyProtocol::encodeSegments(packet));
+        return;
+    }
+
+    if (packet.sBuffer.size() <= 200)
+    {
+        auto &tl_out = detail::threadValue<TarsOutputStream<BufferWriter>, Packet>();
+        tl_out.reset();
+        UInt32 length = 0;
+        tl_out.writeBuf(reinterpret_cast<const char*>(&length), sizeof(length));
+        packet.writeTo(tl_out);
+        const size_t totalLen = tl_out.getLength();
+        length = htonl(static_cast<UInt32>(totalLen));
+        std::memcpy(tl_out._buf, &length, sizeof(length));
+        auto buff = TC_NetWorkBuffer::Buffer::makePooled();
+        buff->addBuffer(tl_out.getBuffer(), totalLen);
+        send.setBuffer(buff);
+        return;
+    }
+
+    UInt32 length = 0;
+    TarsOutputStream<BufferWriter> out;
+    out.writeBuf(reinterpret_cast<const char*>(&length), sizeof(length));
+    packet.writeTo(out);
+    length = htonl(static_cast<UInt32>(out.getLength()));
+    std::memcpy(out._buf, &length, sizeof(length));
+    send.setBuffer(ProxyProtocol::toBuffer(out));
+}
+}
+
+void Current::sendResponseImpl(int iRet, ResponsePacket& response, const map<string, string>& status,
+                               const string& sResultDesc, bool movePayload)
 {
     _ret = iRet;
 
@@ -277,12 +417,18 @@ void Current::sendResponse(int iRet, ResponsePacket &response,  const map<string
 
 	shared_ptr<TC_EpollServer::SendContext> send = _data->createSendContext();
 
-	Int32 iHeaderLen = 0;
+    bool useSegments = false;
+#if TARGET_PLATFORM_LINUX || TARGET_PLATFORM_IOS
+    constexpr size_t minPayloadSize = 16 * 1024;
+    if ((movePayload || _request.iVersion == TUPVERSION) &&
+        response.sBuffer.size() >= minPayloadSize &&
+        response.sBuffer.size() <= TARS_NET_MAX_PACKAGE_SIZE)
+    {
+        const auto adapter = _data->adapter();
+        useSegments = adapter && adapter->getEndpoint().isTcp() && !adapter->getEndpoint().isSSL();
+    }
+#endif
 
-	TarsOutputStream<BufferWriter> os;
-
-	//先预留4个字节长度
-	os.writeBuf((const char *)&iHeaderLen, sizeof(iHeaderLen));
 
     if (_request.iVersion != TUPVERSION)
     {
@@ -294,8 +440,14 @@ void Current::sendResponse(int iRet, ResponsePacket &response,  const map<string
 		{
 			response.status.emplace(e);
 		}
-        response.context        = _responseContext;
-        response.sResultDesc    = sResultDesc;
+        if (!_responseContext.empty())
+        {
+            response.context = _responseContext;
+        }
+        if (!sResultDesc.empty())
+        {
+            response.sResultDesc = sResultDesc;
+        }
 
         response.iRet           = iRet;
 
@@ -305,7 +457,7 @@ void Current::sendResponse(int iRet, ResponsePacket &response,  const map<string
                    << _request.sFuncName << "|"
                    << response.iRequestId << endl);
 
-        response.writeTo(os);
+        encodeResponse(*send, response, useSegments);
     }
     else
     {
@@ -351,16 +503,8 @@ void Current::sendResponse(int iRet, ResponsePacket &response,  const map<string
                    << _request.sFuncName << "|"
                    << tupResponse.iRequestId << endl);
 
-	    tupResponse.writeTo(os);
+	    encodeResponse(*send, tupResponse, useSegments);
     }
-
-	assert(os.getLength() >= 4);
-
-	iHeaderLen = htonl((int)(os.getLength()));
-
-	memcpy((void*)os.getBuffer(), (const char *)&iHeaderLen, sizeof(iHeaderLen));
-
-	send->setBuffer(ProxyProtocol::toBuffer(os));
 
     {
         StatReport *stat = _servantHandle->getApplication()->getApplicationCommunicator()->getStatReport();

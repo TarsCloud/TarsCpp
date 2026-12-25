@@ -4,6 +4,7 @@
 #endif
 #include "gtest/gtest.h"
 
+#include <cstdlib>
 #include <iostream>
 #include <vector>
 
@@ -30,35 +31,27 @@ public:
 
 #ifdef TARS_MYSQL
 
+TEST_F(UtilMysqlTest, clientVersion)
+{
+    EXPECT_GT(mysql_get_client_version(), 0UL);
+    EXPECT_STREQ(LIBMYSQL_VERSION, mysql_get_client_info());
+    TC_Mysql client;
+    ASSERT_NE(nullptr, client.getMysql());
+}
+
 TEST_F(UtilMysqlTest, test80)
 {
-    try
-    {
-        TC_Mysql mysql;
-
-        mysql.init("127.0.0.1", "root", "123456", "", "utf8", 3307, 0);
-
-        mysql.queryRecord("select 1");
-    }
-    catch(exception &ex)
-    {
-        cerr << ex.what() << endl;
-    }
-
-    try
-    {
-        TC_Mysql mysql;
-
-        mysql.init("127.0.0.1", "root", "tars@12345", "", "utf8", 3306, 0);
-
-        mysql.queryRecord("select 1");
-
-        cout << "success" << endl;
-    }
-    catch(exception &ex)
-    {
-        cerr << ex.what() << endl;
-    }
+#ifdef TARS_MYSQL_LEGACY_CLIENT
+    GTEST_SKIP() << "MySQL Connector/C 6.1.11 does not support caching_sha2_password";
+#endif
+    // Use the same isolated instance as scripts/mysql-sdk. Never probe local root accounts.
+    const char* password = std::getenv("TARS_TEST_PASSWORD");
+    if (!password) GTEST_SKIP() << "Set TARS_TEST_PASSWORD for sdkcheck on 127.0.0.1:33307";
+    TC_Mysql mysql;
+    mysql.init("127.0.0.1", "sdkcheck", password, "", "utf8mb4", 33307);
+    auto rows = mysql.queryRecord("SELECT 1 AS result");
+    ASSERT_EQ(1u, rows.size());
+    EXPECT_EQ("1", rows[0]["result"]);
 }
 
 #endif

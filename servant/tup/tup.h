@@ -14,8 +14,8 @@
  * specific language governing permissions and limitations under the License.
  */
 
-#ifndef _WUP_H_
-#define _WUP_H_
+#ifndef _TUP_H_
+#define _TUP_H_
 #include <map>
 #include <string>
 #include <vector>
@@ -55,7 +55,7 @@ class UniAttribute
 {
     typedef vector<char,Alloc<char> > VECTOR_CHAR_TYPE;
     typedef map<string, VECTOR_CHAR_TYPE, less<string>,Alloc< pair<const string,VECTOR_CHAR_TYPE > > > VECTOR_CHAR_IN_MAP_TYPE;
-    typedef map<string, VECTOR_CHAR_IN_MAP_TYPE, less<string>,Alloc< pair<const string,VECTOR_CHAR_IN_MAP_TYPE > > >   WUP_DATA_TYPE;
+    typedef map<string, VECTOR_CHAR_IN_MAP_TYPE, less<string>,Alloc< pair<const string,VECTOR_CHAR_IN_MAP_TYPE > > >   TUP_DATA_TYPE;
 
 public:
 	/**

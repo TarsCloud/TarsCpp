@@ -123,7 +123,7 @@ if (TARS_PROTOBUF)
                 DOWNLOAD_DIR ${CMAKE_SOURCE_DIR}/download
                 PREFIX ${CMAKE_BINARY_DIR}
                 INSTALL_DIR ${CMAKE_SOURCE_DIR}
-                CONFIGURE_COMMAND ${CMAKE_COMMAND} cmake -DCMAKE_INSTALL_PREFIX=${CMAKE_BINARY_DIR}/src/protobuf -DCMAKE_BUILD_TYPE=Release -DBUILD_SHARED_LIBS=ON
+                CONFIGURE_COMMAND ${CMAKE_COMMAND} cmake -Dprotobuf_BUILD_TESTS=OFF -DCMAKE_INSTALL_PREFIX=${CMAKE_BINARY_DIR}/src/protobuf -DCMAKE_BUILD_TYPE=Release -DBUILD_SHARED_LIBS=ON
                 SOURCE_DIR ${CMAKE_BINARY_DIR}/src/protobuf-lib
                 BUILD_IN_SOURCE 1
                 BUILD_COMMAND ${CMAKE_COMMAND} --build . --config release -- /maxcpucount:4
@@ -139,7 +139,7 @@ if (TARS_PROTOBUF)
                 DOWNLOAD_DIR ${CMAKE_SOURCE_DIR}/download
                 PREFIX ${CMAKE_BINARY_DIR}
                 INSTALL_DIR ${CMAKE_SOURCE_DIR}
-                CONFIGURE_COMMAND ${CMAKE_COMMAND} cmake -DCMAKE_INSTALL_PREFIX=${CMAKE_BINARY_DIR}/src/protobuf -DCMAKE_TOOLCHAIN_FILE=${CMAKE_TOOLCHAIN_FILE}
+                CONFIGURE_COMMAND ${CMAKE_COMMAND} cmake -Dprotobuf_BUILD_TESTS=OFF -DCMAKE_INSTALL_PREFIX=${CMAKE_BINARY_DIR}/src/protobuf -DCMAKE_TOOLCHAIN_FILE=${CMAKE_TOOLCHAIN_FILE}
                 SOURCE_DIR ${CMAKE_BINARY_DIR}/src/protobuf-lib
                 BUILD_IN_SOURCE 1
                 BUILD_COMMAND make  -j4
@@ -148,7 +148,7 @@ if (TARS_PROTOBUF)
 
     endif ()
 
-    INSTALL(DIRECTORY ${CMAKE_BINARY_DIR}/src/protobuf/ DESTINATION thirdparty)
+    INSTALL(DIRECTORY ${CMAKE_BINARY_DIR}/src/protobuf/ DESTINATION thirdparty USE_SOURCE_PERMISSIONS)
 
     add_dependencies(thirdparty ADD_${LIB_PROTOBUF})
 
@@ -190,7 +190,7 @@ if (TARS_SSL)
                 CONFIGURE_COMMAND ./config --prefix=${CMAKE_BINARY_DIR}/src/openssl --openssldir=ssl 
                 SOURCE_DIR ${CMAKE_BINARY_DIR}/src/openssl-lib
                 BUILD_IN_SOURCE 1
-                BUILD_COMMAND make
+                BUILD_COMMAND make -j4
                 INSTALL_COMMAND make install_sw  -j4
                 URL_MD5 ac0d4387f3ba0ad741b0580dd45f6ff3
                 )
@@ -203,52 +203,8 @@ if (TARS_SSL)
 endif ()
 
 if (TARS_MYSQL)
-    set(MYSQL_DIR_INC "${THIRDPARTY_PATH}/mysql/include")
-    set(MYSQL_DIR_LIB "${THIRDPARTY_PATH}/mysql/lib")
-    include_directories(${MYSQL_DIR_INC})
-    link_directories(${MYSQL_DIR_LIB})
-
-    if (WIN32)
-        set(LIB_MYSQL "libmysql")
-
-        ExternalProject_Add(ADD_${LIB_MYSQL}
-                URL https://cnb.cool/tarsyun/tars/src/-/packages/maven/tars:mysql-connector-c-src.fixed/-/tag/6.1.11/-/file/mysql-connector-c-src.fixed-6.1.11.tar.gz
-                DOWNLOAD_DIR ${CMAKE_SOURCE_DIR}/download
-                PREFIX ${CMAKE_BINARY_DIR}
-                INSTALL_DIR ${CMAKE_SOURCE_DIR}
-                CONFIGURE_COMMAND ${CMAKE_COMMAND} . -DCMAKE_INSTALL_PREFIX=${CMAKE_BINARY_DIR}/src/mysql -DBUILD_CONFIG=mysql_release -DDEFAULT_CHARSET=utf8mb4 -DDEFAULT_COLLATION=utf8mb4_general_ci
-                SOURCE_DIR ${CMAKE_BINARY_DIR}/src/mysql-lib
-                BUILD_IN_SOURCE 1
-                BUILD_COMMAND ${CMAKE_COMMAND} --build . --config release -- /maxcpucount:4
-                INSTALL_COMMAND ${CMAKE_COMMAND} --build . --config release --target install
-                URL_MD5 3578d736b9d493eae076a67e3ed473eb
-                )
-
-    else ()
-        set(LIB_MYSQL "mysqlclient")
-
-        ExternalProject_Add(ADD_${LIB_MYSQL}
-                URL https://cnb.cool/tarsyun/tars/src/-/packages/maven/tars:mysql-connector-c-src.fixed/-/tag/6.1.11/-/file/mysql-connector-c-src.fixed-6.1.11.zip
-                DOWNLOAD_DIR ${CMAKE_SOURCE_DIR}/download
-                PREFIX ${CMAKE_BINARY_DIR}
-                INSTALL_DIR ${CMAKE_SOURCE_DIR}
-                CONFIGURE_COMMAND ${CMAKE_COMMAND} .  -DCMAKE_INSTALL_PREFIX=${CMAKE_BINARY_DIR}/src/mysql -DDEFAULT_CHARSET=utf8mb4 -DDEFAULT_COLLATION=utf8mb4_general_ci -DSTACK_DIRECTION=1 -DCMAKE_TOOLCHAIN_FILE=${CMAKE_TOOLCHAIN_FILE}
-                SOURCE_DIR ${CMAKE_BINARY_DIR}/src/mysql-lib
-                BUILD_IN_SOURCE 1
-                BUILD_COMMAND make mysqlclient  -j4
-                # URL_MD5 3578d736b9d493eae076a67e3ed473eb
-                # URL_MD5 b97bd3b3f826c70ed3de4983840fff56
-                URL_MD5 bad636fe9bcc9bb62e3f5b784495a9b5
-                )
-
-    endif ()
-
-    INSTALL(DIRECTORY ${CMAKE_BINARY_DIR}/src/mysql/lib DESTINATION thirdparty)
-    INSTALL(DIRECTORY ${CMAKE_BINARY_DIR}/src/mysql/include/ DESTINATION thirdparty/include/mysql)
-
-    add_dependencies(thirdparty ADD_${LIB_MYSQL})
-endif ()
-
+    include("${CMAKE_CURRENT_LIST_DIR}/MySQLClient.cmake")
+endif()
 
 if (TARS_GZIP)
     set(GZIP_DIR_INC "${THIRDPARTY_PATH}/zlib/include")

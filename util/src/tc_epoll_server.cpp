@@ -15,9 +15,10 @@
  */
 
 #include "util/tc_epoll_server.h"
+#include "util/tc_thread_storage.h"
 #include "util/tc_coroutine.h"
 #if TARGET_PLATFORM_WINDOWS
-#include <WS2tcpip.h>
+#include <ws2tcpip.h>
 #else
 #include <arpa/inet.h>
 #include <net/if_arp.h>
@@ -90,25 +91,7 @@ void TC_EpollServer::DataBuffer::insertRecvQueue(const shared_ptr<RecvContext> &
         getDataQueue(recv->uid())->push_back(recv);
     }
 
-    if(_schedulers[0] != NULL)
-    {
-        if(_epollServer->getOpenCoroutine() == TC_EpollServer::NET_THREAD_MERGE_HANDLES_THREAD || _epollServer->getOpenCoroutine() == TC_EpollServer::NET_THREAD_MERGE_HANDLES_CO)
-        {
-            _schedulers[index(recv->threadIndex())]->notify();
-        }
-        else
-        {
-            //存在调度器, 处于协程中
-            if (isQueueMode())
-            {
-                _schedulers[index(recv->uid())]->notify();
-            }
-            else
-            {
-                _schedulers[index(rand())]->notify();
-            }
-        }
-    }
+    notifyScheduler(recv->uid());
 }
 
 void TC_EpollServer::DataBuffer::insertRecvQueue(const deque<shared_ptr<RecvContext>> &recv)
@@ -131,21 +114,23 @@ void TC_EpollServer::DataBuffer::insertRecvQueue(const deque<shared_ptr<RecvCont
         getDataQueue(recv.back()->uid())->push_back(recv);
     }
 
-    if (_schedulers[0] != NULL)
+    notifyScheduler(recv.back()->uid());
+}
+
+void TC_EpollServer::DataBuffer::notifyScheduler(uint32_t uid)
+{
+    // Only the separate coroutine handlers register schedulers. UDP packets
+    // can arrive before every handler has started, or while one is exiting.
+    if (_epollServer->getOpenCoroutine() != TC_EpollServer::NET_THREAD_QUEUE_HANDLES_CO)
     {
-        if(_epollServer->getOpenCoroutine() == TC_EpollServer::NET_THREAD_MERGE_HANDLES_THREAD || _epollServer->getOpenCoroutine() == TC_EpollServer::NET_THREAD_MERGE_HANDLES_CO)
-        {
-            _schedulers[index(recv.back()->threadIndex())]->notify();
-        }
-        else
-        {
-            //存在调度器, 处于协程中
-            if (isQueueMode()) {
-                _schedulers[index(recv.back()->uid())]->notify();
-            } else {
-                _schedulers[index(rand())]->notify();
-            }
-        }
+        return;
+    }
+
+    const size_t target = index(isQueueMode() ? uid : rand());
+    auto scheduler = std::atomic_load(&_schedulers[target]);
+    if (scheduler)
+    {
+        scheduler->notify();
     }
 }
 
@@ -168,13 +153,23 @@ bool TC_EpollServer::DataBuffer::pop(uint32_t handleIndex, shared_ptr<RecvContex
     return bRet;
 }
 
+size_t TC_EpollServer::DataBuffer::popBatch(uint32_t handleIndex, deque<shared_ptr<RecvContext>> &out, size_t maxCount)
+{
+    size_t count = getDataQueue(handleIndex)->pop_batch(out, maxCount);
+    if (count > 0)
+    {
+        _iRecvBufferSize -= count;
+    }
+    return count;
+}
+
 void TC_EpollServer::DataBuffer::registerScheduler(uint32_t handleIndex, const shared_ptr<TC_CoroutineScheduler> &scheduler)
 {
     assert(handleIndex < _schedulers.size());
 
     // LOG_CONSOLE_DEBUG << handleIndex << ", " << _schedulers.size() << endl;
 
-    _schedulers[handleIndex] = scheduler;
+    std::atomic_store(&_schedulers[handleIndex], scheduler);
 }
 
 void TC_EpollServer::DataBuffer::unregisterScheduler(uint32_t handleIndex)
@@ -182,7 +177,7 @@ void TC_EpollServer::DataBuffer::unregisterScheduler(uint32_t handleIndex)
     // LOG_CONSOLE_DEBUG << handleIndex << ", " << _schedulers.size() << endl;
     assert(handleIndex < _schedulers.size());
 
-    _schedulers[handleIndex] = NULL;
+    std::atomic_store(&_schedulers[handleIndex], shared_ptr<TC_CoroutineScheduler>());
 }
 
 const shared_ptr<TC_CoroutineScheduler> &TC_EpollServer::DataBuffer::getScheduler(uint32_t handleIndex)
@@ -358,38 +353,108 @@ void TC_EpollServer::Handle::handleOnceThread()
     handleAsyncResponse();
     handleCustomMessage(true);
 
-    shared_ptr<RecvContext> data;
+    constexpr size_t kMaxBatch = 100;
+    auto &tl_batch = detail::threadValue<deque<shared_ptr<RecvContext>>>();
+    tl_batch.clear();
 
-    int loop = 100;
-
-    while ((loop--) > 0 && _dataBuffer->pop(_handleIndex, data))
+    const size_t batchCount = _dataBuffer->popBatch(_handleIndex, tl_batch, kMaxBatch);
+    if (batchCount == 0)
     {
-//        LOG_CONSOLE_DEBUG << "handleIndex1:" << _handleIndex << endl;
+        return;
+    }
+
+    const bool canBatchSend = (_epollServer->getOpenCoroutine() == NET_THREAD_MERGE_HANDLES_THREAD
+                               && _netThread != NULL
+                               && batchCount > 1);
+
+    struct HandleBatchFlushGuard
+    {
+        NetThread* netThread;
+        uint32_t uids[64];
+        size_t count = 0;
+
+        explicit HandleBatchFlushGuard(NetThread* nt) : netThread(nt) {}
+
+        void activate(uint32_t uid)
+        {
+            if (!netThread) return;
+            for (size_t i = 0; i < count; ++i)
+            {
+                if (uids[i] == uid) return;
+            }
+            if (count >= 64) return;
+            Connection* cPtr = netThread->getConnectionPtr(uid);
+            if (cPtr && cPtr->getTransceiver() && cPtr->getTransceiver()->beginBatchSend())
+            {
+                uids[count++] = uid;
+            }
+        }
+
+        void flushUid(uint32_t uid)
+        {
+            if (!netThread) return;
+            for (size_t i = 0; i < count; ++i)
+            {
+                if (uids[i] == uid)
+                {
+                    Connection* cPtr = netThread->getConnectionPtr(uid);
+                    if (cPtr && cPtr->getTransceiver())
+                    {
+                        cPtr->getTransceiver()->endBatchSend();
+                    }
+                    uids[i] = uids[--count];
+                    return;
+                }
+            }
+        }
+
+        ~HandleBatchFlushGuard()
+        {
+            if (!netThread) return;
+            for (size_t i = 0; i < count; ++i)
+            {
+                Connection* cPtr = netThread->getConnectionPtr(uids[i]);
+                if (cPtr && cPtr->getTransceiver())
+                {
+                    cPtr->getTransceiver()->endBatchSend();
+                }
+            }
+        }
+    };
+
+    HandleBatchFlushGuard batchGuard(canBatchSend ? _netThread : NULL);
+    const uint64_t nowMs = TNOWMS;
+    const uint64_t queueTimeout = (uint64_t)_bindAdapter->getQueueTimeout();
+
+    for (size_t i = 0; i < batchCount; ++i)
+    {
+        shared_ptr<RecvContext> data = std::move(tl_batch[i]);
         try
         {
-            //上报心跳
-            heartbeat();
-
-            //为了实现所有主逻辑的单线程化,在每次循环中给业务处理自有消息的机会
-            handleAsyncResponse();
-
             if (data->isOverload())
             {
                 //数据已超载 overload
                 handleOverload(data);
             } else if (data->isClosed())
             {
+                if (canBatchSend)
+                {
+                    batchGuard.flushUid(data->uid());
+                }
                 //关闭连接的通知消息
                 handleClose(data);
-            } else if ((TNOWMS - data->recvTimeStamp()) > (uint64_t) _bindAdapter->getQueueTimeout())
+            } else if (nowMs > (uint64_t)data->recvTimeStamp() && (nowMs - data->recvTimeStamp()) > queueTimeout)
             {
                 //数据在队列中已经超时了
                 handleTimeout(data);
             } else
             {
+                if (canBatchSend)
+                {
+                    batchGuard.activate(data->uid());
+                }
                 handle(data);
             }
-            handleCustomMessage(false);
         }
         catch (exception &ex)
         {
@@ -411,9 +476,9 @@ void TC_EpollServer::Handle::handleOnceThread()
         }
     }
 
-//    LOG_CONSOLE_DEBUG << "handleIndex2:" << _handleIndex << ", size:" << _dataBuffer->size(_handleIndex) << endl;
+    tl_batch.clear();
 
-    if (loop <= 0 && _dataBuffer->size(_handleIndex) > 0)
+    if (batchCount >= kMaxBatch && _dataBuffer->size(_handleIndex) > 0)
     {
         //NET_THREAD_MERGE_HANDLES_THREAD模式下，_dataBuffer中还有数据，需要通知再次处理
         //NET_THREAD_QUEUE_HANDLES_THREAD模式下不需要通知，handleLoopThread循环中会自动再次处理
@@ -424,15 +489,6 @@ void TC_EpollServer::Handle::handleOnceThread()
             notifyFilter();
         }
     }
-
-//	if (loop <= 0)
-//	{
-//		const shared_ptr<TC_CoroutineScheduler> &scheduler = TC_CoroutineScheduler::scheduler();
-//		if(scheduler && scheduler->isMainCoroutine())
-//		{
-//			scheduler->notify();
-//		}
-//	}
 }
 
 bool TC_EpollServer::Handle::isReady() const
@@ -504,7 +560,7 @@ bool TC_EpollServer::Handle::allFilterIsEmpty()
 
 void TC_EpollServer::Handle::notifyFilter()
 {
-    shared_ptr<TC_CoroutineScheduler> scheduler = _dataBuffer->getScheduler(this->_handleIndex);
+    shared_ptr<TC_CoroutineScheduler> scheduler = std::atomic_load(&_dataBuffer->getScheduler(this->_handleIndex));
 
     if (scheduler)
     {
@@ -637,10 +693,16 @@ bool TC_EpollServer::Connection::handleOutputImp(const shared_ptr<TC_Epoller::Ep
         return false;
     }
 
-    auto cl = _connList.lock();
-    if(cl)
     {
-        cl->refresh(getId(), getTimeout() + TNOW);
+        const time_t iTimeOutStamp = getTimeout() + TNOW;
+        if (iTimeOutStamp - _iLastRefreshTime >= 1)
+        {
+            auto cl = _connList.lock();
+            if(cl)
+            {
+                cl->refresh(getId(), iTimeOutStamp);
+            }
+        }
     }
 
     return true;
@@ -669,10 +731,16 @@ bool TC_EpollServer::Connection::handleInputImp(const shared_ptr<TC_Epoller::Epo
         return false;
     }
 
-    auto cl = _connList.lock();
-    if(cl)
     {
-        cl->refresh(getId(), getTimeout() + TNOW);
+        const time_t iTimeOutStamp = getTimeout() + TNOW;
+        if (iTimeOutStamp - _iLastRefreshTime >= 1)
+        {
+            auto cl = _connList.lock();
+            if(cl)
+            {
+                cl->refresh(getId(), iTimeOutStamp);
+            }
+        }
     }
 
     return true;
@@ -748,33 +816,49 @@ return NULL;
 
 void TC_EpollServer::Connection::onRequestCallback(TC_Transceiver *trans)
 {
-    while(!_messages.empty())
+    while (!_messages.empty())
     {
-        auto it = _messages.begin();
+        TC_Transceiver::BatchSendGuard batchGuard(_trans.get(), _messages.size() > 1);
+        TC_Transceiver::ReturnStatus lastRet = TC_Transceiver::eRetOk;
+        while (!_messages.empty())
+        {
+            auto it = _messages.begin();
 
 //        LOG_CONSOLE_DEBUG << string((*it)->buffer()->buffer(), (*it)->buffer()->length()) << ", message:" << _messages.size() << endl;
 
-        TC_Transceiver::ReturnStatus iRet = _trans->sendRequest((*it)->buffer(), (*it)->getRecvContext()->addr());
+            auto& data = *it;
+            auto* segments = data->segments();
+            const size_t queuedLength = data->length();
+            TC_Transceiver::ReturnStatus iRet = segments
+                ? _trans->sendRequest(*segments, data->getRecvContext()->addr())
+                : _trans->sendRequest(data->buffer(), data->getRecvContext()->addr());
 
-        if (iRet == TC_Transceiver::eRetError)
-        {
-            return;
+            if (iRet == TC_Transceiver::eRetError)
+            {
+                return;
+            }
+
+            if (iRet != TC_Transceiver::eRetNotSend)
+            {
+                _messageSize -= queuedLength;
+
+                _messages.erase(it);
+            }
+
+            lastRet = iRet;
+            //数据还不能发送 or 发送buffer已经满了, 退出本批发送
+            if (iRet == TC_Transceiver::eRetNotSend || iRet == TC_Transceiver::eRetFull)
+            {
+                break;
+            }
         }
 
-        if(iRet != TC_Transceiver::eRetNotSend)
-        {
-            _messageSize -= (*it)->buffer()->length();
-
-            _messages.erase(it);
-        }
-
-        //数据还不能发送 or 发送buffer已经满了 直接返回, 暂时不要再发送了!
-        if (iRet == TC_Transceiver::eRetNotSend || iRet == TC_Transceiver::eRetFull)
+        TC_Transceiver::ReturnStatus flushRet = batchGuard.finish(false);
+        if (flushRet != TC_Transceiver::eRetOk || lastRet == TC_Transceiver::eRetNotSend)
         {
             return;
         }
     }
-
 }
 
 TC_NetWorkBuffer::PACKET_TYPE TC_EpollServer::Connection::onParserCallback(TC_NetWorkBuffer& rbuf, TC_Transceiver *trans)
@@ -805,14 +889,19 @@ TC_NetWorkBuffer::PACKET_TYPE TC_EpollServer::Connection::onParserCallback(TC_Ne
     rbuf.setConnection(this);
 
     vector<char> ro;
-
-    TC_NetWorkBuffer::PACKET_TYPE ret = _pBindAdapter->getProtocol()(rbuf, ro);
+    TC_NetWorkBuffer::BufferSlice slice;
+    auto sliceProtocol = _pBindAdapter->getSliceProtocol();
+    TC_NetWorkBuffer::PACKET_TYPE ret = sliceProtocol
+        ? sliceProtocol(rbuf, slice, ro) : _pBindAdapter->getProtocol()(rbuf, ro);
 
     if (ret == TC_NetWorkBuffer::PACKET_FULL)
     {
-        auto recv = std::make_shared<RecvContext>(_netThread->getIndex(), getId(), trans->getClientAddr(), getfd(), _pBindAdapter->shared_from_this());
+        auto recv = makePooledShared<RecvContext>(_netThread->getIndex(), getId(), trans->getClientAddr(), getfd(), _pBindAdapter->shared_from_this());
 
-        recv->buffer().swap(ro);
+        if (slice)
+            recv->setBufferSlice(std::move(slice));
+        else
+            recv->buffer().swap(ro);
 
         //收到完整的包才算
         this->_bEmptyConn = false;
@@ -827,6 +916,7 @@ TC_NetWorkBuffer::PACKET_TYPE TC_EpollServer::Connection::onParserCallback(TC_Ne
 
 void TC_EpollServer::Connection::onCompleteNetworkCallback(TC_Transceiver *trans)
 {
+    TC_Transceiver::BatchSendGuard batchGuard(_trans.get(), _recv.size() > 1);
     _pBindAdapter->insertRecvQueue(_recv);
 
     //收到完整包
@@ -1002,13 +1092,15 @@ int TC_EpollServer::Connection::send(const shared_ptr<SendContext> &sc)
 
     //队列为空, 直接发送, 发送失败进队列
     //队列不为空, 直接进队列
-    const shared_ptr<TC_NetWorkBuffer::Buffer>& buff = sc->buffer();
-
-//    LOG_CONSOLE_DEBUG << string(buff->buffer(), buff->length()) << ", message:" << _messages.size() << endl;
-
+    TC_Transceiver::ReturnStatus iRet = TC_Transceiver::eRetNotSend;
     if(_messages.empty())
     {
-        _trans->sendRequest(buff, sc->getRecvContext()->addr());
+        if (auto* segments = sc->segments())
+            iRet = _trans->sendRequest(*segments, sc->getRecvContext()->addr());
+        else if (const auto& rawBuf = sc->bufferRaw())
+            iRet = _trans->sendRequest(rawBuf, sc->getRecvContext()->addr());
+        else
+            iRet = TC_Transceiver::eRetOk;
     }
 
     //网络句柄无效了, 返回-1, 上层会关闭连接
@@ -1017,20 +1109,30 @@ int TC_EpollServer::Connection::send(const shared_ptr<SendContext> &sc)
         return -1;
     }
 
-    //数据没有发送完
-    if(!buff->empty())
+    //数据没有被 _trans 接管，进 _messages 队列等待可写事件
+    if(iRet == TC_Transceiver::eRetNotSend)
     {
-        _messageSize += buff->length();
+        const size_t queuedLength = sc->length();
+        if(queuedLength)
+        {
+            _messageSize += queuedLength;
 
-        _messages.push_back(sc);
+            _messages.push_back(sc);
+        }
     }
 
 //    LOG_CONSOLE_DEBUG << "buff size:" << buff->length() << ", message:" << _messages.size()  << endl;
 
-    auto cl = _connList.lock();
-    if(cl)
     {
-        cl->refresh(getId(), getTimeout() + TNOW);
+        const time_t iTimeOutStamp = getTimeout() + TNOW;
+        if (iTimeOutStamp - _iLastRefreshTime >= 1)
+        {
+            auto cl = _connList.lock();
+            if(cl)
+            {
+                cl->refresh(getId(), iTimeOutStamp);
+            }
+        }
     }
 
     return 0;
@@ -1218,7 +1320,7 @@ void TC_EpollServer::ConnectionList::delConnection(Connection *cPtr, bool bErase
     uint32_t uid = cPtr->getId();
 
     //构造一个recv，通知业务该连接的关闭事件
-    shared_ptr<RecvContext> recv   = std::make_shared<RecvContext>(cPtr->getNetThread()->getIndex(), uid, cPtr->getTransceiver()->getClientAddr(), cPtr->getfd(), adapter->shared_from_this(), true, (int)closeType);
+    shared_ptr<RecvContext> recv   = makePooledShared<RecvContext>(cPtr->getNetThread()->getIndex(), uid, cPtr->getTransceiver()->getClientAddr(), cPtr->getfd(), adapter->shared_from_this(), true, (int)closeType);
 
     adapter->insertRecvQueue(recv, true);
 
@@ -1638,10 +1740,18 @@ void TC_EpollServer::BindAdapter::setQueueTimeout(int t)
 void TC_EpollServer::BindAdapter::setProtocol(const TC_NetWorkBuffer::protocol_functor &pf, int iHeaderLen, const TC_EpollServer::header_filter_functor &hf)
 {
     _pf = pf;
+    _sliceProtocol = nullptr;
 
     _hf = hf;
 
     _iHeaderLen = iHeaderLen;
+}
+
+void TC_EpollServer::BindAdapter::setProtocolWithSlice(
+    const TC_NetWorkBuffer::protocol_functor& pf, TC_NetWorkBuffer::slice_protocol_functor slice)
+{
+    setProtocol(pf);
+    _sliceProtocol = slice;
 }
 
 //////////////////////////////NetThread//////////////////////////////////
@@ -2540,7 +2650,7 @@ void TC_EpollServer::close(const shared_ptr<RecvContext> & data)
 
 void TC_EpollServer::send(const shared_ptr<SendContext> & data)
 {
-    if(data->buffer()->empty())
+    if(!data->length())
         return;
 
     auto adapter = data->getRecvContext()->adapter();

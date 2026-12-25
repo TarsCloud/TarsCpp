@@ -15,6 +15,8 @@
  */
 #pragma once
 
+#include <atomic>
+#include <chrono>
 #include <string.h>
 #include "util/tc_platform.h"
 #include "util/tc_common.h"
@@ -55,7 +57,7 @@ public:
     /**
      * @brief 构造函数
      */
-    TC_TimeProvider() : _use_tsc(true), _cpu_cycle(0), _buf_idx(0)
+    TC_TimeProvider() : _use_tsc(true), _cpu_cycle(0), _buf_idx(0), _now_sec(0), _seq(0)
     {
         memset(_t, 0, sizeof(_t));
         memset(_tsc, 0, sizeof(_tsc));
@@ -64,6 +66,10 @@ public:
         TC_Common::gettimeofday(tv);
         _t[0] = tv;
         _t[1] = tv;
+        _snap_tv = tv;
+        _snap_tsc = 0;
+        _snap_cpu_cycle = 0;
+        _now_sec.store(tv.tv_sec, std::memory_order_relaxed);
     }
 
     /**
@@ -76,7 +82,7 @@ public:
      *
      * @return time_t 当前时间
      */
-    time_t getNow()     {  return _t[_buf_idx].tv_sec; }
+    time_t getNow()     {  return _now_sec.load(std::memory_order_relaxed); }
 
     /**
      * @brief 获取时间.
@@ -124,21 +130,32 @@ protected:
 	void setTsc(timeval& tt);
 
 	void addTimeOffset(timeval& tt, const int &idx);
+	void addTimeOffset(timeval& tt, uint64_t base_tsc, double cpu_cycle);
 
     void terminate();
 
 private:
-    bool            _use_tsc;
+    std::atomic<bool>   _use_tsc;
 
-    double          _cpu_cycle;
+    double              _cpu_cycle;
 
-    volatile int    _buf_idx;
+    volatile int        _buf_idx;
 
-    timeval         _t[2];
+    timeval             _t[2];
 
-    uint64_t        _tsc[2];
+    uint64_t            _tsc[2];
 
-    bool            _terminate = false;
+    std::atomic<time_t> _now_sec;
+
+    std::atomic<uint64_t> _seq;
+    timeval             _snap_tv;
+    uint64_t            _snap_tsc;
+    double              _snap_cpu_cycle;
+
+    uint64_t            _last_mono_us = 0;
+    uint64_t            _last_cal_tsc = 0;
+
+    bool                _terminate = false;
 };
 
 }

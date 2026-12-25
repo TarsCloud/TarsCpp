@@ -15,6 +15,9 @@
  */
 
 #include "servant/ServantProxy.h"
+#include <cstdint>
+#include <mutex>
+#include "util/tc_thread_storage.h"
 #include "servant/ServantHandle.h"
 #include "servant/StatReport.h"
 #include "servant/Application.h"
@@ -30,7 +33,10 @@ namespace tars
 
 shared_ptr<ServantProxyThreadData::Immortal> ServantProxyThreadData::g_immortal;
 
-thread_local shared_ptr<ServantProxyThreadData> g_sp;
+static shared_ptr<ServantProxyThreadData> &proxyThreadStorage()
+{
+    return detail::threadValue<shared_ptr<ServantProxyThreadData>>();
+}
 unsigned int _traceParamMaxLen = 1;     // 默认1K
 
 ///////////////////////////////////////////////////////////////
@@ -217,11 +223,12 @@ ServantProxyThreadData* ServantProxyThreadData::getData()
     std::call_once(flag, []()
                    { g_immortal = std::make_shared<Immortal>(); });
 
-    if (!g_sp)
+    auto &data = proxyThreadStorage();
+    if (!data)
     {
-        g_sp = std::make_shared<ServantProxyThreadData>();
+        data = std::make_shared<ServantProxyThreadData>();
     }
-    return g_sp.get();
+    return data.get();
 }
 
 void ServantProxyThreadData::deconstructor(Communicator *communicator)
@@ -234,10 +241,7 @@ void ServantProxyThreadData::deconstructor(Communicator *communicator)
 
 void ServantProxyThreadData::reset()
 {
-    if (g_sp)
-    {
-        g_sp.reset();
-    }
+    proxyThreadStorage().reset();
 }
 
 void ServantProxyThreadData::erase(Communicator *communicator)
@@ -338,16 +342,31 @@ const map<std::string, std::string> & ServantProxyCallback::getResponseContext()
 	return pCbtd->getResponseContext();
 }
 
+// Concurrent calls may share a callback. Stripe locks to preserve its public ABI.
+static std::mutex &callbackStateMutex(const ServantProxyCallback *callback)
+{
+    static std::mutex locks[64];
+    return locks[(reinterpret_cast<std::uintptr_t>(callback) >> 4) % 64];
+}
+
 void ServantProxyCallback::setServantPrx(const ServantPrx &prx)
 {
-    _servantPrx = prx;
+    ServantPrx next = prx;
+    auto moduleName = std::make_shared<string>(prx->_communicator->getProperty("modulename"));
 
-    _moduleName = std::make_shared<string>(_servantPrx->_communicator->getProperty("modulename"));
+    // Release the previous proxy outside the lock.
+    std::lock_guard<std::mutex> lock(callbackStateMutex(this));
+    _servantPrx.swap(next);
+    _moduleName.swap(moduleName);
 }
 
 string ServantProxyCallback::getModuleName()
 {
-    auto moduleName = _moduleName;
+    shared_ptr<string> moduleName;
+    {
+        std::lock_guard<std::mutex> lock(callbackStateMutex(this));
+        moduleName = _moduleName;
+    }
 
     if(!moduleName)
     {

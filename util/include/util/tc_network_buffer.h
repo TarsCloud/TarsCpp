@@ -15,13 +15,17 @@
  */
 #pragma once
 
+#include <cstring>
 #include <list>
 #include <vector>
 #include <functional>
 #include <iostream>
 #include <memory>
+#include <atomic>
+#include <array>
 #include "util/tc_platform.h"
 #include "util/tc_socket.h"
+#include "util/tc_tls_pool.h"
 
 /////////////////////////////////////////////////
 /**
@@ -85,6 +89,8 @@ public:
 	/**
 	   * buffer
 	   */
+	class BufferSlice;
+
 	class UTIL_DLL_API Buffer
 	{
 	public:
@@ -101,16 +107,22 @@ public:
 		 */
 		Buffer(const char *buff, size_t len) { addBuffer(buff,len); }
 
+		explicit Buffer(std::vector<char>&& data)
+			: _buffer(data.data()), _writeIdx(data.size()), _capacity(data.size()),
+			  _vectorStorage(new std::vector<char>(std::move(data)))
+		{}
+
+		static inline shared_ptr<Buffer> makePooled()
+		{
+			return makePooledShared<Buffer>();
+		}
+
 		/**
 		 * 析构函数
 		 */
 		~Buffer()
 		{
-			if(_buffer)
-			{
-				delete[] _buffer;
-				_buffer = NULL;
-			}
+			releaseStorage();
 		}
 
 		/**
@@ -301,6 +313,8 @@ public:
 		}
 
 		friend class TC_NetWorkBuffer;
+		friend class BufferSlice;
+		std::atomic<size_t> _pins{0};
 	protected:
 		/**
 		 * buffer pointer, 内存空间:[0, _capacity), 实际数据: [_readIdx, _writeIdx)
@@ -321,8 +335,64 @@ public:
 		 * 总内存空间
 		 */
 		size_t			_capacity 	= 1024*8;
+
+	private:
+		static constexpr size_t INLINE_CAPACITY = 256;
+
+		void releaseStorage()
+		{
+			if (_vectorStorage)
+				_vectorStorage.reset();
+			else if (_buffer != _inlineBuf)
+				delete[] _buffer;
+			_buffer = nullptr;
+		}
+
+		std::unique_ptr<std::vector<char>> _vectorStorage;
+		char _inlineBuf[INLINE_CAPACITY];
 	};
 
+	using SendSegments = std::array<std::shared_ptr<Buffer>, 3>;
+
+	class BufferSlice
+	{
+	public:
+		BufferSlice() = default;
+		BufferSlice(BufferSlice&&) noexcept = default;
+		BufferSlice& operator=(BufferSlice&& other) noexcept
+		{
+			if (this != &other)
+			{
+				BufferSlice previous(std::move(*this));
+				_owner = std::move(other._owner);
+				data = other.data;
+				size = other.size;
+			}
+			return *this;
+		}
+
+		~BufferSlice()
+		{
+			if (_owner)
+				_owner->_pins.fetch_sub(1, std::memory_order_release);
+		}
+
+		explicit operator bool() const { return static_cast<bool>(_owner); }
+		const char* data = nullptr;
+		size_t size = 0;
+
+	private:
+		BufferSlice(const std::shared_ptr<Buffer>& owner, const char* data, size_t size)
+			: data(data), size(size), _owner(owner)
+		{
+			_owner->_pins.fetch_add(1, std::memory_order_relaxed);
+		}
+
+		std::shared_ptr<Buffer> _owner;
+		friend class TC_NetWorkBuffer;
+	};
+
+	using slice_protocol_functor = PACKET_TYPE (*)(TC_NetWorkBuffer&, BufferSlice&, vector<char>&);
 
 	typedef std::list<std::shared_ptr<Buffer>>::const_iterator buffer_list_iterator;
 
@@ -340,71 +410,40 @@ public:
 			parseOffset(offset);
 		}
 
-		/**
-		 * @brief copy
-		 * @param it
-		 */
-		buffer_iterator(const buffer_iterator &it)
-		{
-			if(this != &it)
-			{
-				_buffer = it._buffer;
-				_pos    = it._pos;
-				_offset = it._offset;
-				_it     = it._it;
-			}
-		}
-
-		/**
-		 *
-		 * @param mcmi
-		 *
-		 * @return bool
-		 */
 		bool operator==(const buffer_iterator& it) const
 		{
-			if (_buffer == it._buffer && _it == it._it && _offset == it._offset)
-			{
-				return true;
-			}
-
-			return false;
+			return _buffer == it._buffer && _offset == it._offset;
 		}
 
-		/**
-		 *
-		 * @param mv
-		 *
-		 * @return bool
-		 */
 		bool operator!=(const buffer_iterator& it) const
 		{
-			if (_buffer == it._buffer && _it == it._it && _offset == it._offset)
-			{
-				return false;
-			}
-
-			return true;
+			return !(*this == it);
 		}
 
 		char & operator *()
 		{
-			return (*_it)->buffer()[_pos];
+			return current()->buffer()[_pos];
 		}
 
 		char * operator ->()
 		{
-			return &(*_it)->buffer()[_pos];
+			return &current()->buffer()[_pos];
 		}
 
 		char& operator *() const
 		{
-			return (*_it)->buffer()[_pos];
+			return current()->buffer()[_pos];
 		}
 
 		const char* operator ->() const
 		{
-			return &(*_it)->buffer()[_pos];
+			return &current()->buffer()[_pos];
+		}
+
+		// Number of bytes available without moving to the next block.
+		size_t contiguousSize() const
+		{
+			return _offset < _buffer->_length ? current()->length() - _pos : 0;
 		}
 
 		buffer_iterator operator +(size_t n) const
@@ -414,7 +453,27 @@ public:
 
 		buffer_iterator operator += (size_t n)
 		{
-			parseOffset(_offset + n);
+			// Preserve offset arithmetic for out-of-range and wrapped negative steps.
+			if (n > _buffer->_length - _offset)
+			{
+				parseOffset(_offset + n);
+				return *this;
+			}
+			// Walk forward from the current block instead of rescanning the list.
+			while (n && _offset < _buffer->_length)
+			{
+				size_t left = current()->length() - _pos;
+				if (n < left)
+				{
+					_pos += n;
+					_offset += n;
+					break;
+				}
+				_pos += left - 1;
+				_offset += left - 1;
+				n -= left;
+				++(*this);
+			}
 			return *this;
 		}
 
@@ -448,85 +507,67 @@ public:
 			return _offset>=n._offset;
 		}
 
-		//前置++
-		//Pre++.
 		buffer_iterator& operator ++()
 		{
-			if(_offset >= _buffer->getBufferLength())
+			if (_offset >= _buffer->_length)
 				return *this;
 
-			assert(_it != _buffer->_bufferList.end());
-
-			if(_pos < (*_it)->length() - 1)
+			++_offset;
+			if (++_pos == current()->length())
 			{
-				++_pos;
-				++_offset;
-			}
-			else
-			{
-				++_it;
-				++_offset;
-				_pos    = 0;
+				_pos = 0;
+				if (_it == _buffer->_remaining.end())
+					_it = _buffer->_remaining.begin();
+				else
+					++_it;
+				while (_it != _buffer->_remaining.end() && (*_it)->empty())
+					++_it;
 			}
 			return *this;
 		}
 
-		//后置++
-		//Post++
 		buffer_iterator operator ++(int)
 		{
-			buffer_iterator it(*this);
-
-			if(_it != _buffer->_bufferList.end())
-			{
-				if (_pos < (*_it)->length() - 1)
-				{
-					++_pos;
-					++_offset;
-				}
-				else
-				{
-					++_it;
-					++_offset;
-					_pos = 0;
-				}
-			}
-			else
-			{
-				_offset = _buffer->getBufferLength();
-				_pos = 0;
-			}
-			return it;
+			buffer_iterator previous(*this);
+			++(*this);
+			return previous;
 		}
 
 	protected:
+		// For a dereferenceable position, end() denotes the inline first block.
+		// The absolute offset distinguishes it from the end of the byte stream.
+		Buffer* current() const
+		{
+			return _it == _buffer->_remaining.end() ? _buffer->_first.get() : _it->get();
+		}
+
 		void parseOffset(size_t offset)
 		{
+			_it = _buffer->_remaining.end();
+			_pos = 0;
+			if (offset >= _buffer->_length)
+			{
+				_offset = _buffer->_length;
+				return;
+			}
+
 			_offset = offset;
-
-			bool flag = false;
-			for(auto it  = _buffer->_bufferList.begin(); it != _buffer->_bufferList.end(); ++it)
+			if (offset < _buffer->_first->length())
 			{
-				if(offset >= (*it)->length())
-				{
-					offset -= (*it)->length();
-				}
-				else
-				{
-					_it     = it;
-					_pos    = offset;
-					flag    = true;
-
-					break;
-				}
+				_pos = offset;
+				return;
 			}
-
-			if(!flag)
+			offset -= _buffer->_first->length();
+			for (_it = _buffer->_remaining.begin(); _it != _buffer->_remaining.end(); ++_it)
 			{
-				_offset = _buffer->getBufferLength();
-				_pos    = 0;
-				_it     = _buffer->_bufferList.end();
+				if (offset < (*_it)->length())
+				{
+					_pos = offset;
+					return;
+				}
+				offset -= (*_it)->length();
 			}
+			_offset = _buffer->_length;
 		}
 
 		friend class TC_NetWorkBuffer;
@@ -738,7 +779,7 @@ public:
 	 * buffer list length
 	 * @return
 	 */
-	size_t listSize() const { return _bufferList.size(); }
+	size_t listSize() const { return (_first ? 1 : 0) + _remaining.size(); }
 
 	/**
 	 * 获取第一块有效数据buffer的指针, 可以用来发送数据
@@ -746,6 +787,13 @@ public:
 	 * @return
 	 */
 	pair<const char*, size_t> getBufferPointer() const;
+
+	// Borrow a nonempty range until the next buffer mutation. Returns nullptr
+	// for an incomplete range or one spanning multiple blocks.
+	const char* getContiguousBuffer(size_t offset, size_t length) const;
+
+	// Keep a contiguous range valid while the receive buffer consumes or appends data.
+	BufferSlice pinContiguousBuffer(size_t offset, size_t length) const;
 
 	/**
 	 * 将链表上的所有buffer拼接起来
@@ -961,26 +1009,29 @@ public:
 
 protected:
 
+	template<typename Container>
+	bool copyHeader(size_t len, Container& buffer) const;
+
 	size_t getBuffers(char *buffer, size_t length) const;
 
 	template<typename T>
 	T getValue() const
 	{
-		vector<char> buffer;
+		if (_length < sizeof(T))
+			return 0;
 
-		if(getHeader(sizeof(T), buffer))
-		{
-			if(sizeof(T) == 2)
-			{
-				return ntohs(*(uint16_t*)buffer.data());
-			}
-			else if(sizeof(T) == 4)
-			{
-				return ntohl(*(uint32_t*)buffer.data());
-			}
-			return *((T*)buffer.data());
-		}
-		return 0;
+		T value;
+		const auto& first = _first;
+		if (first->length() >= sizeof(T))
+			std::memcpy(&value, first->buffer(), sizeof(T));
+		else
+			getBuffers(reinterpret_cast<char*>(&value), sizeof(T));
+
+		if (sizeof(T) == 2)
+			return ntohs(value);
+		if (sizeof(T) == 4)
+			return ntohl(value);
+		return value;
 	}
 
 	template<typename T>
@@ -1038,10 +1089,12 @@ protected:
 	 */
 	std::function<void(TC_NetWorkBuffer*)> _deconstruct;
 
-	/**
-	 * buffer list
-	 */
-	std::list<std::shared_ptr<Buffer>> _bufferList;
+	// A reserved but empty block still counts as a block. Only the second
+	// and subsequent blocks need list nodes. A null first implies no tail.
+	std::shared_ptr<Buffer> _first;
+	std::list<std::shared_ptr<Buffer>> _remaining;
+
+	void popFront();
 
 	/**
 	 * buffer剩余没解析的字节总数
@@ -1053,6 +1106,36 @@ protected:
 	 * 缺省的buffer, 作为第一个buff, 这样保证第一个buff不会被释放, 从而能复用空间, 避免经常性的new空间
 	 */
 	std::shared_ptr<Buffer> 	_defaultBuff;
+
+private:
+	friend class TC_HttpRequest;
+
+	// Protocol state is optional. Keep its definition and allocation in tc_http.cpp.
+	struct HttpProgress;
+	static void destroyHttpProgress(HttpProgress *state);
+	void resetHttpProgress();
+
+	struct HttpDeleter
+	{
+		void operator()(HttpProgress *state) const { destroyHttpProgress(state); }
+	};
+
+	// A copy shares the original buffer blocks as before, but starts with an
+	// empty parser cache. Never share mutable offsets between two queues.
+	struct HttpCache
+	{
+		std::unique_ptr<HttpProgress, HttpDeleter> state;
+		HttpCache() = default;
+		HttpCache(const HttpCache &) {}
+		HttpCache &operator=(const HttpCache &other)
+		{
+			if (this != &other) state.reset();
+			return *this;
+		}
+	};
+	HttpCache _http;
+	buffer_iterator httpCursor(size_t offset) const;
+	static void appendHttpBytes(std::string &out, buffer_iterator &cursor, size_t length);
 
 };
 

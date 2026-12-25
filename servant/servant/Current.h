@@ -43,6 +43,14 @@ public:
      */
     Current(const shared_ptr<ServantHandle> &pServantHandle);
 
+#ifdef TARS_STD_SHARED_PTR
+    static std::shared_ptr<Current> acquire(const shared_ptr<ServantHandle> &pServantHandle);
+#else
+    static TC_AutoPtr<Current> acquire(const shared_ptr<ServantHandle> &pServantHandle);
+#endif
+
+    void destroySelf() override;
+
     /**
      * 析构
      */
@@ -296,6 +304,8 @@ public:
 protected:
 
     friend class ServantHandle;
+    void sendResponseImpl(int iRet, ResponsePacket& response, const map<string, string>& status,
+                          const string& sResultDesc, bool movePayload);
 
     friend class Application;
 
@@ -313,9 +323,10 @@ protected:
 
     /**
      * 初始化
-     * @param sRecvBuffer
+     * @param buffer
+     * @param length
      */
-    void initialize(const vector<char> &sRecvBuffer);
+    void initialize(const char* buffer, size_t length);
 
 //    /**
 //     * 服务端上报状态，针对单向调用及TUP调用
@@ -391,6 +402,7 @@ protected:
     
     bool                	_traceCall;
     string              	_traceKey;
+    uint64_t                _ownerTid = 0;
 };
 //////////////////////////////////////////////////////////////
 }

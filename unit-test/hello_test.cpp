@@ -154,56 +154,36 @@ static shared_ptr<TC_NetWorkBuffer::Buffer> customRequest(RequestPacket& request
 //回调函数
 void ClientHelloCallback::callback_testTrans(int ret, const string &r)
 {
-	ASSERT_TRUE(ret == 0);
-	ASSERT_TRUE(r == buffer);
-	callback_count++;
-
-	if(callback_count == count-1)
-	{
-//		int64_t cost = TC_Common::now2us() - start;
-//		LOG_CONSOLE_DEBUG << "callback_testTrans count:" << count << ", " << cost << " us, avg:" << 1.*cost/count << "us" << endl;
-	}
+	EXPECT_EQ(0, ret);
+	EXPECT_EQ(buffer, r);
+	++callback_count;
 }
 
-//回调函数
 void ClientHelloCallback::callback_testHello(int ret, const string &r)
 {
-	callback_count++;
-
-//    LOG_CONSOLE_DEBUG << "callback_count:" << callback_count << endl;
-	if(!_prx)
+	if (_prx)
 	{
-		ASSERT_TRUE(ret == 0);
-		ASSERT_TRUE(r == buffer);
-
-		if (callback_count == count - 1)
-		{
-//			int64_t cost = TC_Common::now2us() - start;
-//			LOG_CONSOLE_DEBUG << "callback_testHello count:" << count << ", " << cost << " us, avg:" << 1. * cost / count << "us" << endl;
-		}
+		++nestedCalls;
+		string out;
+		int code = _prx->testHello(0, r, out);
+		EXPECT_EQ(0, code);
+		EXPECT_EQ(r, out);
 	}
 	else
 	{
-		string out;
-		int code = _prx->testHello(0, r, out);
-		ASSERT_TRUE(code == 0);
-		ASSERT_TRUE(out == r);
-
-		++callback_count;
+		EXPECT_EQ(0, ret);
+		EXPECT_EQ(buffer, r);
 	}
+
+	// The waiting test may destroy its counter as soon as we publish completion.
+	++callback_count;
 }
 
-void ClientHelloCallback::callback_testSyncTrans(tars::Int32 ret,  const std::string& r)
+void ClientHelloCallback::callback_testSyncTrans(tars::Int32 ret, const std::string& r)
 {
-	ASSERT_TRUE(ret == 0);
-	ASSERT_TRUE(r == buffer);
-	callback_count++;
-
-	if(callback_count == count-1)
-	{
-//		int64_t cost = TC_Common::now2us() - start;
-//		LOG_CONSOLE_DEBUG << "callback_testSyncTrans count:" << count << ", " << cost << " us, avg:" << 1.*cost/count << "us" << endl;
-	}
+	EXPECT_EQ(0, ret);
+	EXPECT_EQ(buffer, r);
+	++callback_count;
 }
 
 void HelloTest::startServer(HelloServer &server, TC_EpollServer::SERVER_OPEN_COROUTINE openCoroutine)
@@ -358,7 +338,7 @@ void HelloTest::testReconnect(Communicator *comm, const string &adapter )
 
 }
 
-void HelloTest::checkWup()
+void HelloTest::checkTup()
 {
 	UniPacket<> req;
 
@@ -493,17 +473,15 @@ void HelloTest::checkSyncOnce(HelloPrx prx)
 
 void HelloTest::checkASyncOnce(HelloPrx prx)
 {
-	// HelloPrx prx = getObj<HelloPrx>(comm, adapter);
-
-	atomic<int> callback_count{0};
-
-	HelloPrxCallbackPtr p(new ClientHelloCallback(prx, callback_count));
-
+	// The callback issues a second RPC. Keep the counter alive even on timeout.
+	auto *callback = new ClientHelloCallback(prx);
+	HelloPrxCallbackPtr p(callback);
 	prx->async_testHello(p, 0, _buffer);
 
-	wait(100);
-
-	ASSERT_TRUE(callback_count == 2);
+	const auto deadline = std::chrono::steady_clock::now() + std::chrono::seconds(5);
+	while (callback->nestedCalls.load() < 2 && std::chrono::steady_clock::now() < deadline)
+		wait(10);
+	ASSERT_EQ(2, callback->nestedCalls.load());
 }
 
 void HelloTest::checkSync(Communicator *comm, const string &adapter)
@@ -549,6 +527,10 @@ void HelloTest::checkASync(Communicator *comm, const string &adapter)
 
 	HelloPrx prx = getObj<HelloPrx>(comm, adapter);
 
+	// As in checkSync, complete connection setup before the burst. In a
+	// coroutine the handshake needs the same event loop as the sender.
+	prx->tars_ping();
+
 	//发起远程调用
 	for (int j = 0; j < _count; ++j)
 	{
@@ -565,9 +547,9 @@ void HelloTest::checkASync(Communicator *comm, const string &adapter)
 
 }
 
-void HelloTest::checkWupTransSync(Communicator *comm)
+void HelloTest::checkTupTransSync(Communicator *comm)
 {
-	ServantPrx prx = getObj<ServantPrx>(comm, "TransWupAdapter");
+	ServantPrx prx = getObj<ServantPrx>(comm, "TransTupAdapter");
 
 	UniPacket<> req;
 
@@ -960,28 +942,32 @@ void HelloTest::transAllocCommunicator(function<void(Communicator *)> func)
 //	LOG_CONSOLE_DEBUG << "succ" << endl;
 }
 
+static void runCommunicators(const function<void(Communicator *)> &func,
+                             Communicator *server, Communicator *global)
+{
+    auto allocated = std::make_shared<Communicator>();
+    auto invoke = [&](Communicator *comm) {
+        try {
+            func(comm);
+        } catch (const std::exception &e) {
+            ADD_FAILURE() << e.what();
+        } catch (...) {
+            ADD_FAILURE() << "Unexpected exception in communicator worker";
+        }
+    };
+    std::thread a(invoke, allocated.get());
+    std::thread b(invoke, server);
+    std::thread c(invoke, global);
+    a.join();
+    b.join();
+    c.join();
+}
+
 void HelloTest::transComplexCommunicator(function<void(Communicator *)> func, Communicator *comm)
 {
-	forEach([&](Communicator *c){
-		shared_ptr<Communicator> allocComm = std::make_shared<Communicator>();
-
-		std::thread thAlloc1([&](){
-			func(allocComm.get());
-		});
-
-		std::thread thServer1([&](){
-			func(c);
-		});
-
-		std::thread thGlobal1([&](){
-			func(c);
-		});
-
-		thAlloc1.join();
-		thServer1.join();
-		thGlobal1.join();
-	});
-//	LOG_CONSOLE_DEBUG << "succ" << endl;
+    forEach([&](Communicator *server) {
+        runCommunicators(func, server, comm);
+    });
 }
 
 void HelloTest::transInCoroutineGlobalCommunicator(function<void(Communicator *)> func, Communicator *comm)
@@ -1013,27 +999,9 @@ void HelloTest::transInCoroutineAllocCommunicator(function<void(Communicator *)>
 
 void HelloTest::transInCoroutineComplexCommunicator(function<void(Communicator *)> func, Communicator *comm)
 {
-	forEachInCoroutine([&](Communicator *c)
-					   {
-						  	{
-								shared_ptr<Communicator> allocComm = std::make_shared<Communicator>();
-
-								std::thread thAlloc1([&]()
-														{ func(allocComm.get()); });
-
-								std::thread thServer1([&]()
-														{ func(c); });
-
-								std::thread thGlobal1([&]()
-														{ func(c); });
-
-								thAlloc1.join();
-								thServer1.join();
-								thGlobal1.join();
-						  	}
-
-					   });
-	//	LOG_CONSOLE_DEBUG << "succ" << endl;
+    forEachInCoroutine([&](Communicator *server) {
+        runCommunicators(func, server, comm);
+    });
 }
 
 shared_ptr<Communicator> HelloTest::getCommunicator()

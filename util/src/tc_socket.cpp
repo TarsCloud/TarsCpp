@@ -33,7 +33,7 @@
 #include <netinet/in.h>
 #include <string.h>
 #else
-#include <WS2tcpip.h>
+#include <ws2tcpip.h>
 
 #define bzero(b,len) (memset((b), '\0', (len)))
 #endif

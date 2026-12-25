@@ -54,7 +54,7 @@ INC_DIR         += ${MYSQL_INC}
 
 
 INCLUDE         += -I${TARS_PATH}/include -I./ ${INC_DIR}
-LIB             += -L${TARS_PATH}/lib -ltarsservant -ltarsparse -ltarsutil -lpthread ${LIB_DIR}
+LIB             += -L${TARS_PATH}/lib -ltarsservant -ltarsutil -lpthread ${LIB_DIR}
 
 ifneq ($(TARS_SSL), 0)
 ifneq ($(TARS_SSL), )

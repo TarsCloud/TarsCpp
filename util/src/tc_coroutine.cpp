@@ -15,6 +15,7 @@
  */
 
 #include "util/tc_coroutine.h"
+#include "util/tc_thread_storage.h"
 #include "util/tc_platform.h"
 #include "util/tc_logger.h"
 
@@ -297,26 +298,30 @@ void TC_CoroutineInfo::corotineProc(void * args, transfer_t t)
 
 ///////////////////////////////////////////////////////////////////////////////////////////
 
-thread_local shared_ptr<TC_CoroutineScheduler> g_scheduler;
+static shared_ptr<TC_CoroutineScheduler> &schedulerStorage()
+{
+    return detail::threadValue<shared_ptr<TC_CoroutineScheduler>>();
+}
 
 const shared_ptr<TC_CoroutineScheduler> &TC_CoroutineScheduler::create()
 {
-    if(!g_scheduler) 
+    auto &scheduler = schedulerStorage();
+    if (!scheduler)
     {
-        g_scheduler = std::make_shared<TC_CoroutineScheduler>();
+        scheduler = std::make_shared<TC_CoroutineScheduler>();
     }
-    
-    return g_scheduler;
+
+    return scheduler;
 }
 
 const shared_ptr<TC_CoroutineScheduler> &TC_CoroutineScheduler::scheduler()
 {
-    return g_scheduler;
+    return schedulerStorage();
 }
 
 void TC_CoroutineScheduler::reset()
 {
-	g_scheduler.reset();
+	schedulerStorage().reset();
 }
 
 TC_CoroutineScheduler::TC_CoroutineScheduler()

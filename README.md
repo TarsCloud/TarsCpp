@@ -1,11 +1,13 @@
 [点我查看中文版](README.zh.md)
 
+> [Building TarsCpp with tarsc](tools/tarsc.md)
+
 This project is the source code of the Tars RPC framework C++ language.
 
 Directory |Features
 ------------------|----------------
 [servant](https://github.com/TarsCloud/TarsCpp/tree/master/servant)      |Source code implementation of C++ language framework rpc
-[tools](https://github.com/TarsCloud/TarsCpp/tree/master/tools)        |Source code implementation of C++ language framework IDL tool
+[tools](https://github.com/TarsCloud/TarsCpp/tree/master/tools)        |Host tarsc integration and optional Protobuf plugin
 [util](https://github.com/TarsCloud/TarsCpp/tree/master/util)         |Source code implementation of C++ language framework basic tool library
 [examples](https://github.com/TarsCloud/TarsCpp/tree/master/examples)     |Sample code for the C++ language framework, including: quick start examples, introduction to promise programming, examples of pressure test programs
 [unittest](https://github.com/TarsCloud/tars-unittest/tree/master)      |Unittest of tarscpp rpc framework base on GoogleTest test framework. You can download it as a git submodule using 'git submodule init unittest;git submodule update' command.
@@ -18,19 +20,35 @@ Dependent environment
 Software |version requirements
 ------|--------
 linux kernel:   |	2.6.18 and above
-gcc:          	|   4.1.2 and above glibc-devel
-bison tool:     |	2.5 and above
-flex tool:      |	2.5 and above
-cmake:       	|   3.2 and above
-mysql:          |	4.1.17 and above
+gcc:          	|   C++11 support and glibc-devel. MySQL client selected by compiler version
+tarsc | Host compiler pinned by tarsc.lock, see [setup](tools/tarsc.md)
+cmake:       	|   3.16 minimum, 3.19+ recommended for the default build
+MySQL C API | 26.10.0.1 (Innovation)
 
-Compile and install
-```
+[Run the native MySQL checks on Windows, Linux and macOS](scripts/README.md)
+
+With `TARS_MYSQL=ON` (default), the MySQL client is selected by GNU compiler version. GCC 11+ uses client 26.10.0.1 from the [CNB source package](https://cnb.cool/tarsyun/tars/src/-/packages/maven/tars:mysql-client-src/-/tag/26.10.0.1), verifies its SHA-256, and builds the static client. GCC versions below 11 use Connector/C 6.1.11. This legacy client does not support the MySQL 8 default `caching_sha2_password` authentication, so the server must use a compatible authentication method. The modern client build uses CMake 3.19+. On Linux, install the ncurses development headers (e.g. `libncurses-dev` on Debian or Ubuntu). With `TARS_SSL=OFF`, install OpenSSL 1.1.1 or newer development files. With `TARS_SSL=ON`, the client uses the Tars OpenSSL build. To skip MySQL, pass `-DTARS_MYSQL=OFF`.
+
+Rebuild applications with the new headers and library. TC_Mysql now keeps the client's default TLS preference, which allows fallback to an unencrypted connection. See the package LICENSE for MySQL and third-party terms.
+
+### Install the IDL compiler
+
+Before configuring CMake, run `sh scripts/install-tarsc.sh` or `.\scripts\install-tarsc.ps1` in Windows PowerShell. The installer verifies the host tool against `tarsc.lock` and shares it through `~/.tars/versions` or `TARSC_CACHE_DIR`. For offline use, pass `--assets DIRECTORY` (PowerShell `-Assets DIRECTORY`) with the matching ZIP.
+
+### Compile and install
+
+```bash
 git clone https://github.com/TarsCloud/TarsCpp.git --recursive
 cd TarsCpp
-cmake .
-make
-make install
+sh scripts/install-tarsc.sh
+cmake -P cmake/CheckTarsc.cmake
+cmake -S . -B build
+cmake --build build --parallel 4
+cmake --install build
 ```
 
 Detailed [reference](https://tarscloud.github.io/TarsDocs_en/)
+
+## TARS v1 Push Callback
+
+Regenerate bindings with tarsc, implement `onPush(const PushNotice&)` in a subclass of `ComplexServicePushCallback<PushNotice>`, and register it with `prx->tars_set_push_callback(cb)`. Write the fields with notice.writeTo(os) and send with `current->sendPushResponse(0, "onNotice", os)`. Existing method-based callbacks retain their original method names and parameter layouts.

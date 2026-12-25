@@ -3,14 +3,28 @@ set(CMAKE_ARCHIVE_OUTPUT_DIRECTORY ${CMAKE_BINARY_DIR}/lib)
 set(CMAKE_LIBRARY_OUTPUT_DIRECTORY ${CMAKE_BINARY_DIR}/lib)
 set(CMAKE_RUNTIME_OUTPUT_DIRECTORY ${CMAKE_BINARY_DIR}/bin)
 
-if(WIN32)
-set(TARS2CPP "@CMAKE_INSTALL_PREFIX@/tools/tars2cpp.exe" CACHE STRING "set tars2cpp path")
-set(TARSMERGE "@CMAKE_INSTALL_PREFIX@/tools/tarsmerge.exe" CACHE STRING "set tarsmerge path")
-else()
-set(TARS2CPP "@CMAKE_INSTALL_PREFIX@/tools/tars2cpp" CACHE STRING "set tars2cpp path")
-set(TARSMERGE "@CMAKE_INSTALL_PREFIX@/tools/tarsmerge" CACHE STRING "set tarsmerge path")
+# CurrentPtr and other public signatures must match the installed library.
+if(@TARS_STD_SHARED_PTR@)
+    add_definitions(-DTARS_STD_SHARED_PTR)
 endif()
-set(TARS_PATH "@CMAKE_INSTALL_PREFIX@")
+
+get_filename_component(TARS_PATH "${CMAKE_CURRENT_LIST_DIR}/.." ABSOLUTE)
+if(WIN32)
+set(TARS2CPP "${TARS_PATH}/tools/tars2cpp.exe" CACHE STRING "set tars2cpp path")
+set(TARSMERGE "${TARS_PATH}/tools/tarsmerge.exe" CACHE STRING "set tarsmerge path")
+else()
+set(TARS2CPP "${TARS_PATH}/tools/tars2cpp" CACHE STRING "set tars2cpp path")
+set(TARSMERGE "${TARS_PATH}/tools/tarsmerge" CACHE STRING "set tarsmerge path")
+endif()
+
+# Store only the kind of tool installed. Resolve its location after relocation.
+if(@TARS_SDK_UNIFIED@ AND NOT CMAKE_CROSSCOMPILING AND
+   ("${TARS2CPP}" STREQUAL "${TARS_PATH}/tools/tars2cpp" OR
+    "${TARS2CPP}" STREQUAL "${TARS_PATH}/tools/tars2cpp.exe"))
+    set(_tars_sdk_compiler "${TARS2CPP}")
+endif()
+include("${CMAKE_CURRENT_LIST_DIR}/tars-compiler.cmake")
+unset(_tars_sdk_compiler)
 
 option(TARS_MYSQL "open mysql support" @TARS_MYSQL@)
 option(TARS_SSL "open ssl support" @TARS_SSL@)
@@ -56,13 +70,11 @@ if(ENABLE_SHARED)
 	if(WIN32)
 		set(LIB_SSL "libssl")
 		set(LIB_CRYPTO "libcrypto")
-		set(LIB_MYSQL "libmysql")
 		set(LIB_HTTP2 "nghttp2")
 		set(LIB_GZIP "libz")
 	else()
 		set(LIB_SSL "ssl")
 		set(LIB_CRYPTO "crypto")
-		set(LIB_MYSQL "mysqlclient")
 		set(LIB_HTTP2 "nghttp2")	
 		set(LIB_GZIP "z")
 	endif ()
@@ -70,18 +82,32 @@ else()
 	if(WIN32)
 		set(LIB_SSL "libssl")
 		set(LIB_CRYPTO "libcrypto")
-		set(LIB_MYSQL "libmysql")
 		set(LIB_HTTP2 "nghttp2_static")
 		set(LIB_GZIP "z")
 	else()
 		set(LIB_SSL "${THRIDPARTY_LIB_DIR}/libssl.a")
 		set(LIB_CRYPTO "${THRIDPARTY_LIB_DIR}/libcrypto.a")
-		set(LIB_MYSQL "${THRIDPARTY_LIB_DIR}/libmysqlclient.a")
 		set(LIB_HTTP2 "${THRIDPARTY_LIB_DIR}/libnghttp2_static.a")
 		set(LIB_GZIP "${THRIDPARTY_LIB_DIR}/libz.a")
 	endif ()
 endif()
 
+
+if(TARS_MYSQL)
+    set(LIB_MYSQL "${THRIDPARTY_LIB_DIR}/${CMAKE_STATIC_LIBRARY_PREFIX}mysqlclient${CMAKE_STATIC_LIBRARY_SUFFIX}")
+    # Match the OpenSSL used to compile mysqlclient even if the consumer disables Tars TLS.
+    if(@TARS_SSL@)
+        list(APPEND LIB_MYSQL ${LIB_SSL} ${LIB_CRYPTO})
+    else()
+        find_package(OpenSSL 1.1.1 REQUIRED COMPONENTS SSL Crypto)
+        list(APPEND LIB_MYSQL OpenSSL::SSL OpenSSL::Crypto)
+    endif()
+    if(WIN32)
+        list(APPEND LIB_MYSQL dnsapi ws2_32 secur32 crypt32)
+    else()
+        list(APPEND LIB_MYSQL resolv ${CMAKE_DL_LIBS})
+    endif()
+endif()
 
 set(CMAKE_BUILD_TYPE "Release" CACHE STRING "set build type to release default")
 IF (CMAKE_BUILD_TYPE STREQUAL "")
@@ -184,13 +210,7 @@ function(gen_tars TARGET)
 
 			set(CUR_TARS_GEN ${TARS_PATH}/${TARS_NAME}.h)
 
-			add_custom_command(
-					OUTPUT ${CUR_TARS_GEN}
-					WORKING_DIRECTORY ${TARS_PATH}
-					COMMAND ${TARS2CPP} ${TARS_TOOL_FLAG} ${TARS_FILE}
-					COMMENT "${TARS2CPP} ${TARS_TOOL_FLAG} ${TARS_FILE}"
-					DEPENDS ${TARS2CPP} ${TARS_FILE}
-			)
+			tars_generate_header("${TARS_FILE}" "${CUR_TARS_GEN}" ${TARS_TOOL_FLAG})
 
 			list(APPEND OUT_TARS_H_LIST ${CUR_TARS_GEN})
 

@@ -29,7 +29,7 @@ public:
 		else if (isRequire)
 		{
 			char s[128];
-			snprintf(s, sizeof(s), "read type mismatch, get type: %d.", p->getType());
+			snprintf(s, sizeof(s), "read type mismatch, get type: %d.", (p ? p->getType() : -1));
 			throw TC_Json_Exception(s);
 		}
 	}
@@ -38,12 +38,14 @@ public:
 	static void readJson(T& c, const JsonValuePtr & p, bool isRequire = true, typename std::enable_if<std::is_integral<T>::value && !std::is_same<T, bool>::value, void ***>::type dummy = 0)
     {
 		if(p && p->getType() == eJsonTypeNum) {
-    		c = (T)dynamic_cast<JsonValueNum*>(p.get())->lvalue;
+    		// c = (T)dynamic_cast<JsonValueNum*>(p.get())->lvalue;
+			const auto* num = dynamic_cast<JsonValueNum*>(p.get());
+    		c = num->isInt ? (T)num->lvalue : (T)num->value;
     	}
     	else if (isRequire)
     	{
     		char s[128];
-    		snprintf(s, sizeof(s), "read type mismatch, get type: %d.", p->getType());
+    		snprintf(s, sizeof(s), "read type mismatch, get type: %d.", (p ? p->getType() : -1));
     		throw TC_Json_Exception(s);
     	}
     }
@@ -53,12 +55,14 @@ public:
     {
     	if(p && p->getType() == eJsonTypeNum)
     	{
-    		n = (T)dynamic_cast<JsonValueNum*>(p.get())->value;
+    		// n = (T)dynamic_cast<JsonValueNum*>(p.get())->value;
+			const auto* num = dynamic_cast<JsonValueNum*>(p.get());
+    		n = num->isInt ? (T)num->lvalue : (T)num->value;
     	}
     	else if (isRequire)
     	{
     		char s[128];
-    		snprintf(s, sizeof(s), "read type mismatch, get type: %d.", p->getType());
+    		snprintf(s, sizeof(s), "read type mismatch, get type: %d.", (p ? p->getType() : -1));
     		throw TC_Json_Exception(s);
     	}
     	else if (p && p->getType() == eJsonTypeNull)
@@ -72,12 +76,14 @@ public:
     {
     	if(p && p->getType() == eJsonTypeNum)
     	{
-    		c = (T)dynamic_cast<JsonValueNum*>(p.get())->lvalue;
+    		// c = (T)dynamic_cast<JsonValueNum*>(p.get())->lvalue;
+			const auto* num = dynamic_cast<JsonValueNum*>(p.get());
+    		c = num->isInt ? (T)num->lvalue : (T)num->value;
     	}
     	else if (isRequire)
     	{
     		char s[128];
-    		snprintf(s, sizeof(s), "read type mismatch, get type: %d.", p->getType());
+    		snprintf(s, sizeof(s), "read type mismatch, get type: %d.", (p ? p->getType() : -1));
     		throw TC_Json_Exception(s);
     	}
     }
@@ -92,7 +98,7 @@ public:
         else if (isRequire)
         {
             char s[128];
-            snprintf(s, sizeof(s), "read 'string' type mismatch, get type: %d.", p->getType());
+            snprintf(s, sizeof(s), "read 'string' type mismatch, get type: %d.", (p ? p->getType() : -1));
             throw TC_Json_Exception(s);
         }
     }
@@ -114,7 +120,7 @@ public:
         else if (isRequire)
         {
             char s[128];
-            snprintf(s, sizeof(s), "read 'char *' type mismatch, get type: %d.", p->getType());
+            snprintf(s, sizeof(s), "read 'char *' type mismatch, get type: %d.", (p ? p->getType() : -1));
             throw TC_Json_Exception(s);
         }
     }
@@ -143,7 +149,7 @@ public:
     	else if (isRequire)
     	{
     		char s[128];
-    		snprintf(s, sizeof(s), "read 'T *' type mismatch, get type: %d.", p->getType());
+    		snprintf(s, sizeof(s), "read 'T *' type mismatch, get type: %d.", (p ? p->getType() : -1));
     		throw TC_Json_Exception(s);
     	}
     }
@@ -168,7 +174,7 @@ public:
     	else if (isRequire)
     	{
     		char s[128];
-    		snprintf(s, sizeof(s), "read 'Char' type mismatch, get type: %d.", p->getType());
+    		snprintf(s, sizeof(s), "read 'Char' type mismatch, get type: %d.", (p ? p->getType() : -1));
     		throw TC_Json_Exception(s);
     	}
     }
@@ -191,7 +197,7 @@ public:
         else if (isRequire)
         {
             char s[128];
-            snprintf(s, sizeof(s), "read 'map' type mismatch, get type: %d.", p->getType());
+            snprintf(s, sizeof(s), "read 'map' type mismatch, get type: %d.", (p ? p->getType() : -1));
             throw TC_Json_Exception(s);
         }
     }
@@ -214,7 +220,7 @@ public:
 		else if (isRequire)
 		{
 			char s[128];
-			snprintf(s, sizeof(s), "read 'map' type mismatch, get type: %d.", p->getType());
+			snprintf(s, sizeof(s), "read 'map' type mismatch, get type: %d.", (p ? p->getType() : -1));
 			throw TC_Json_Exception(s);
 		}
 	}
@@ -238,7 +244,7 @@ public:
         else if (isRequire)
         {
             char s[128];
-            snprintf(s, sizeof(s), "read 'map' type mismatch, get type: %d.", p->getType());
+            snprintf(s, sizeof(s), "read 'map' type mismatch, get type: %d.", (p ? p->getType() : -1));
             throw TC_Json_Exception(s);
         }
     }
@@ -261,7 +267,7 @@ public:
     	else if (isRequire)
     	{
     		char s[128];
-    		snprintf(s, sizeof(s), "read 'map' type mismatch, get type: %d.", p->getType());
+    		snprintf(s, sizeof(s), "read 'map' type mismatch, get type: %d.", (p ? p->getType() : -1));
     		throw TC_Json_Exception(s);
     	}
     }
@@ -284,7 +290,7 @@ public:
     	else if (isRequire)
     	{
     		char s[128];
-    		snprintf(s, sizeof(s), "read 'map' type mismatch, get type: %d.", p->getType());
+    		snprintf(s, sizeof(s), "read 'map' type mismatch, get type: %d.", (p ? p->getType() : -1));
     		throw TC_Json_Exception(s);
     	}
 	}
@@ -307,7 +313,7 @@ public:
     	else if (isRequire)
     	{
     		char s[128];
-    		snprintf(s, sizeof(s), "read 'map' type mismatch, get type: %d.", p->getType());
+    		snprintf(s, sizeof(s), "read 'map' type mismatch, get type: %d.", (p ? p->getType() : -1));
     		throw TC_Json_Exception(s);
     	}
 	}
@@ -330,7 +336,7 @@ public:
     	else if (isRequire)
     	{
     		char s[128];
-    		snprintf(s, sizeof(s), "read 'map' type mismatch, get type: %d.", p->getType());
+    		snprintf(s, sizeof(s), "read 'map' type mismatch, get type: %d.", (p ? p->getType() : -1));
     		throw TC_Json_Exception(s);
     	}
 	}
@@ -353,7 +359,7 @@ public:
 		else if (isRequire)
 		{
 			char s[128];
-			snprintf(s, sizeof(s), "read 'map' type mismatch, get type: %d.", p->getType());
+			snprintf(s, sizeof(s), "read 'map' type mismatch, get type: %d.", (p ? p->getType() : -1));
 			throw TC_Json_Exception(s);
 		}
 //    	char s[128];
@@ -379,7 +385,7 @@ public:
     	else if (isRequire)
     	{
     		char s[128];
-    		snprintf(s, sizeof(s), "read 'map' type mismatch, get type: %d.", p->getType());
+    		snprintf(s, sizeof(s), "read 'map' type mismatch, get type: %d.", (p ? p->getType() : -1));
     		throw TC_Json_Exception(s);
     	}
 	}
@@ -402,7 +408,7 @@ public:
     	else if (isRequire)
     	{
     		char s[128];
-    		snprintf(s, sizeof(s), "read 'map' type mismatch, get type: %d.", p->getType());
+    		snprintf(s, sizeof(s), "read 'map' type mismatch, get type: %d.", (p ? p->getType() : -1));
     		throw TC_Json_Exception(s);
     	}
 	}
@@ -426,7 +432,7 @@ public:
     	else if (isRequire)
     	{
     		char s[128];
-    		snprintf(s, sizeof(s), "read 'map' type mismatch, get type: %d.", p->getType());
+    		snprintf(s, sizeof(s), "read 'map' type mismatch, get type: %d.", (p ? p->getType() : -1));
     		throw TC_Json_Exception(s);
     	}
 	}
@@ -450,7 +456,7 @@ public:
 		else if (isRequire)
 		{
 			char s[128];
-			snprintf(s, sizeof(s), "read 'map' type mismatch, get type: %d.", p->getType());
+			snprintf(s, sizeof(s), "read 'map' type mismatch, get type: %d.", (p ? p->getType() : -1));
 			throw TC_Json_Exception(s);
 		}
 
@@ -475,7 +481,7 @@ public:
         else if (isRequire)
         {
             char s[128];
-            snprintf(s, sizeof(s), "read 'vector' type mismatch, get type: %d.", p->getType());
+            snprintf(s, sizeof(s), "read 'vector' type mismatch, get type: %d.", (p ? p->getType() : -1));
             throw TC_Json_Exception(s);
         }
     }
@@ -499,7 +505,7 @@ public:
     	else if (isRequire)
     	{
     		char s[128];
-    		snprintf(s, sizeof(s), "read 'vector' type mismatch, get type: %d.", p->getType());
+    		snprintf(s, sizeof(s), "read 'vector' type mismatch, get type: %d.", (p ? p->getType() : -1));
     		throw TC_Json_Exception(s);
     	}
     }
@@ -522,7 +528,7 @@ public:
 		else if (isRequire)
 		{
 			char s[128];
-			snprintf(s, sizeof(s), "read 'vector' type mismatch, get type: %d.", p->getType());
+			snprintf(s, sizeof(s), "read 'vector' type mismatch, get type: %d.", (p ? p->getType() : -1));
 			throw TC_Json_Exception(s);
 		}
 	}
@@ -544,7 +550,7 @@ public:
 		else if (isRequire)
 		{
 			char s[128];
-			snprintf(s, sizeof(s), "read 'vector' type mismatch, get type: %d.", p->getType());
+			snprintf(s, sizeof(s), "read 'vector' type mismatch, get type: %d.", (p ? p->getType() : -1));
 			throw TC_Json_Exception(s);
 		}
 	}

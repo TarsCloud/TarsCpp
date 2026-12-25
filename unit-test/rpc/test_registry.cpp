@@ -1,5 +1,6 @@
 ﻿
 #include "hello_test.h"
+#include "servant/AppCache.h"
 #include "servant/CommunicatorEpoll.h"
 #include "servant/ObjectProxy.h"
 #include "mock/DbHandle.h"
@@ -82,7 +83,21 @@ TEST_F(HelloTest, registryQuery)
 
 }
 
+// Earlier registry update tests leave HelloObj pointing at the stopped third server.
+// Keep unrelated entries (especially ConfigObj) for subsequent server tests.
+static void resetEndpoints(const string &object)
+{
+    const string locator = CLIENT_CONFIG().get(CONFIG_ROOT_PATH + "<locator>", "");
+    const auto pos = locator.find('@');
+    const auto endpoints = EndpointInfo::strToVectorEndpointF(locator.substr(pos + 1), "");
+    ASSERT_EQ(1u, endpoints.size());
+    const string domain = locator.substr(0, pos + 1) + EndpointInfo::toEndpointF(endpoints.front()).toString();
+    AppCache::getInstance()->set(object, "", domain);
+    AppCache::getInstance()->set("inactive_" + object, "", domain);
+}
+
 #define START_FRAMEWORK_SERVER_1_2 \
+resetEndpoints("TestApp.RpcServer.HelloObj"); \
 CDbHandle::cleanEndPoint(); \
 CDbHandle::addActiveEndPoint("TestApp.RpcServer.HelloObj", "127.0.0.1", 9990, 1); \
 CDbHandle::addActiveEndPoint("TestApp.RpcServer.HelloObj", "127.0.0.1", 9991, 1); \
@@ -95,6 +110,7 @@ startServer(rpc2Server, RPC2_CONFIG());
 
 
 #define START_FRAMEWORK_HTTP_SERVER_1_2 \
+resetEndpoints("TestApp.RpcServer.HttpObj"); \
 CDbHandle::cleanEndPoint(); \
 CDbHandle::addActiveEndPoint("TestApp.RpcServer.HttpObj", "127.0.0.1", 8180, 1); \
 CDbHandle::addActiveEndPoint("TestApp.RpcServer.HttpObj", "127.0.0.1", 8181, 1); \
@@ -135,16 +151,61 @@ ASSERT_TRUE(ret == 0); \
 ASSERT_TRUE(out == _buffer); \
 stopServer(rpc3Server); }
 
-#define CREATE_COR \
-{ \
-	auto scheduler = TC_CoroutineScheduler::create(); \
-	ServantProxyThreadData::getData()->_sched = scheduler; \
-	scheduler->go([&]() \
-	{	\
-		{ HELLO_CALL; wait(6500); HELLO_CALL }   \
-	}); \
-	scheduler->run();	\
-}
+// Keep private epolls alive while the test inspects their adapters, including
+// after the second call. Always stop and join on early assertion returns.
+class RegistryWorkers
+{
+    atomic<bool> done{false};
+    atomic<bool> refresh{false};
+    atomic<size_t> initialCalls{0};
+    atomic<size_t> refreshedCalls{0};
+    vector<thread> threads;
+public:
+    void start(function<void()> call)
+    {
+        threads.emplace_back([this, call] {
+            auto scheduler = TC_CoroutineScheduler::create();
+            ServantProxyThreadData::getData()->_sched = scheduler;
+            scheduler->go([&] {
+                try {
+                    call();
+                    ++initialCalls;
+                    while (!refresh && !done)
+                        scheduler->sleep(10);
+                    if (!done)
+                    {
+                        call();
+                        ++refreshedCalls;
+                    }
+                } catch (const std::exception &e) {
+                    ADD_FAILURE() << e.what();
+                }
+                while (!done)
+                    scheduler->sleep(10);
+                scheduler->terminate();
+            });
+            scheduler->run();
+        });
+    }
+
+    bool waitForCalls(bool second = false)
+    {
+        if (second)
+            refresh = true;
+        const auto &calls = second ? refreshedCalls : initialCalls;
+        const auto deadline = std::chrono::steady_clock::now() + std::chrono::seconds(15);
+        while (calls.load() != threads.size() && std::chrono::steady_clock::now() < deadline)
+            TC_Common::msleep(10);
+        return calls.load() == threads.size();
+    }
+
+    ~RegistryWorkers()
+    {
+        done = true;
+        for (auto &worker : threads)
+            worker.join();
+    }
+};
 
 #define HTTP_CALL {\
 ServantPrx prx = comm->stringToProxy<ServantPrx>("TestApp.RpcServer.HttpObj"); \
@@ -156,17 +217,6 @@ req->setHeader("Connection", "close"); \
 shared_ptr<TC_HttpResponse> rsp;                                               \
 int count = 10;     \
 while(count-- > 0) { prx->http_call("hello", req, rsp); } }
-
-#define HTTP_CREATE_COR \
-{ \
-	auto scheduler = TC_CoroutineScheduler::create(); \
-	ServantProxyThreadData::getData()->_sched = scheduler; \
-	scheduler->go([&]() \
-	{	\
-		{ HTTP_CALL; wait(6200); HTTP_CALL }   \
-	}); \
-	scheduler->run();	\
-}
 
 TEST_F(HelloTest, registryRpc)
 {
@@ -276,22 +326,11 @@ TEST_F(HelloTest, registryRpcCheckUpdateList)
 	HELLO_CALL
 
 	//构建多个线程, 都完成hello的调用
-	std::thread cor1([&]()
-	{
-		CREATE_COR
-	});
+	RegistryWorkers workers;
+	for (int i = 0; i < 3; ++i)
+		workers.start([&] { HELLO_CALL });
 
-	std::thread cor2([&]()
-	{
-		CREATE_COR
-	});
-
-	std::thread cor3([&]()
-	{
-		CREATE_COR
-	});
-
-	TC_Common::msleep(200);
+	ASSERT_TRUE(workers.waitForCalls());
 
 	vector<shared_ptr<CommunicatorEpoll>> v = comm->getAllCommunicatorEpoll();
 
@@ -347,6 +386,7 @@ TEST_F(HelloTest, registryRpcCheckUpdateList)
 
 	HELLO_CALL
 
+	ASSERT_TRUE(workers.waitForCalls(true));
 	stopServer(rpc2Server);
 
 	wait(1000);
@@ -375,9 +415,6 @@ TEST_F(HelloTest, registryRpcCheckUpdateList)
 
 	//第三个服务也停掉
 	stopServer(rpc3Server);
-	cor1.detach();
-	cor2.detach();
-	cor3.detach();
 	STOP_FRAMEWORK_SERVER
 }
 
@@ -393,13 +430,10 @@ TEST_F(HelloTest, registryHttpRpcCheckUpdateList)
 	HTTP_CALL
 
 	//构建多个线程, 都完成hello的调用
-	std::thread cor1([&]()
-	{
-		//注意http call里面会wait一下在调用, 等待ip list更新
-		HTTP_CREATE_COR
-	});
+	RegistryWorkers workers;
+	workers.start([&] { HTTP_CALL });
 
-	TC_Common::msleep(200);
+	ASSERT_TRUE(workers.waitForCalls());
 
 	vector<shared_ptr<CommunicatorEpoll>> v = comm->getAllCommunicatorEpoll();
 
@@ -443,6 +477,10 @@ TEST_F(HelloTest, registryHttpRpcCheckUpdateList)
 	wait(6000);
 	//调用, 触发ip list更新
 	HTTP_CALL
+	// Refresh is asynchronous. Drive all five connections on both public
+	// epolls again so each can consume the new endpoint list.
+	HTTP_CALL
+	ASSERT_TRUE(workers.waitForCalls(true));
 	stopServer(rpc2Server);
 	wait(100);
 	stopServer(rpc3Server);
@@ -469,7 +507,6 @@ TEST_F(HelloTest, registryHttpRpcCheckUpdateList)
 		}
 	}
 
-	cor1.detach();
 	STOP_FRAMEWORK_SERVER
 }
 

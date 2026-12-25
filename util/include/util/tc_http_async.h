@@ -38,14 +38,14 @@ namespace tars
 * http同步调用使用TC_HttpRequest::doRequest就可以了
 * 说明:
 *     1 背后会启动唯一的网络线程
-*     2 目前只支持http短连接
+*     2 HTTP 使用短连接，WebSocket 使用长连接
 *     3 RequestCallback回调里面, onSucc和onFailed是对应的, 每次异步请求, onSucc/onFailed其中之一会被唯一响应
 *     4 支持https
 * Synchronized HTTP calls using TC_HttpRequest:: doRequest is OK
 * See example_for code examplesHttp_Async.cpp
 * Explanation:
 *     1 the only network thread will be launched behind it
-*     2 Only short HTTP connections are currently supported
+*     2 HTTP uses short connections. WebSocket sessions stay open.
 *     3 In the RequestCallback callback, onSucc and onFailed correspond. Each asynchronous request, one of onSucc/onFailed is uniquely responded to.
 *     4 support https
 * @author ruanshudong@qq.com
@@ -150,7 +150,31 @@ public:
 
     typedef TC_AutoPtr<RequestCallback> RequestCallbackPtr;
 
+    // 回调在网络线程执行，可直接调用 sendWebSocket 和 closeWebSocket。
+    class WebSocketCallback : public TC_HandleBase
+    {
+    public:
+        virtual ~WebSocketCallback() {}
+        virtual void onOpen(uint32_t id, const TC_HttpResponse &response) {}
+        virtual void onMessage(uint32_t id, const string &message, bool binary) = 0;
+        virtual void onFailed(uint32_t id, const string &error) = 0;
+        virtual void onClose(uint32_t id) {}
+    };
+    typedef TC_AutoPtr<WebSocketCallback> WebSocketCallbackPtr;
+
+    // ws:// 或 wss://。setTimeout 只限制连接及握手，成功后保持连接直到关闭。
+    uint32_t doAsyncWebSocket(const string &url, WebSocketCallbackPtr callback);
+
+    // 线程安全。true 表示已入队。仅 onOpen 后可发送，单条消息最多 16 MiB。
+    bool sendWebSocket(uint32_t id, const string &message, bool binary = false);
+    bool closeWebSocket(uint32_t id);
+
 protected:
+    class WebSocket;
+    void processWebSockets();
+    void checkWebSockets(bool shutdown);
+    bool queueWebSocket(uint32_t id, int opcode, const string &payload);
+
     /**
      * @brief 异步http请求(短连接)
      * @brief Asynchronous HTTP requests (short connections)
@@ -291,6 +315,12 @@ protected:
         void onConnectCallback(TC_Transceiver* trans);
         void onRequestCallback(TC_Transceiver* trans);
         TC_NetWorkBuffer::PACKET_TYPE onParserCallback(TC_NetWorkBuffer& buff, TC_Transceiver* trans);
+
+        shared_ptr<WebSocket> _ws;
+        void finishWebSocket(const string &error);
+        void flushWebSocket();
+        TC_NetWorkBuffer::PACKET_TYPE parseWebSocket(TC_NetWorkBuffer &buff);
+        shared_ptr<TC_OpenSSL> webSocketSSL(const string &host);
 
         friend class TC_HttpAsync;
 
@@ -502,6 +532,11 @@ protected:
 	deque<uint64_t>             _events;
 
     deque<uint64_t>             _erases;
+
+    map<uint32_t, AsyncRequestPtr> _webSockets;
+    deque<uint32_t> _wsEvents;
+    deque<uint32_t> _wsClosed;
+    bool _wsStopped = false;
 
     unique_ptr<TC_Endpoint>     _proxyEp;
 

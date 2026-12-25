@@ -31,7 +31,7 @@ typedef socklen_t SOCKET_LEN_TYPE;
 #include <winsock2.h>
 #include <windows.h>
 #include <in6addr.h>
-#include <WS2tcpip.h>
+#include <ws2tcpip.h>
 
 #pragma comment(lib, "ws2_32.lib")
 
