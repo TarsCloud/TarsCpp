@@ -174,7 +174,7 @@ void TC_Mysql::connect()
         }
     }
 
-    // Keep the client TLS preference so caching_sha2_password can authenticate on first use.
+    // Keep the client's default TLS policy for authentication plugins that require it.
     if (mysql_real_connect(_pstMql, _dbConf._host.c_str(), _dbConf._user.c_str(), _dbConf._password.c_str(), _dbConf._database.c_str(), _dbConf._port, NULL, _dbConf._flag) == NULL) 
     {
         throw TC_Mysql_Exception("[TC_Mysql::connect]: mysql_real_connect: " + string(mysql_error(_pstMql)));
