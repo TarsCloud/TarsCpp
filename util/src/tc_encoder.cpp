@@ -88,8 +88,11 @@ bool TC_Encoder::wideToUtf8(const std::wstring &input, std::string &output)
 
 #endif
 
+#if TARGET_PLATFORM_WINDOWS
 static constexpr UINT GBK_CODE_PAGE = 936;
+#endif
 
+#if TARGET_PLATFORM_WINDOWS
 void TC_Encoder::gbk2utf8(const string &sIn, vector<string> &vtStr,int mode)
 {
     string sOut;
@@ -116,6 +119,7 @@ void TC_Encoder::gbk2utf8(const string &sIn, vector<string> &vtStr,int mode)
         vtStr.push_back(sOut);
     }
 }
+#endif
 
 #if TARGET_PLATFORM_WINDOWS
 
