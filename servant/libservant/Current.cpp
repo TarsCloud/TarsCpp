@@ -430,7 +430,7 @@ void Current::sendResponseImpl(int iRet, ResponsePacket& response, const map<str
 #endif
 
 
-    if (_request.iVersion != TUPVERSION)
+    if (_request.iVersion != TUPVERSION && _request.iVersion != 2)
     {
         response.iRequestId     = _request.iRequestId;
 		response.cPacketType    = TARSNORMAL;
@@ -471,9 +471,8 @@ void Current::sendResponseImpl(int iRet, ResponsePacket& response, const map<str
 	    tupResponse.iVersion       = _request.iVersion;
 		for(auto e: status)
 		{
-			response.status.emplace(e);
+			tupResponse.status.emplace(e);
 		}
-//	    tupResponse.status         = status;
 	    tupResponse.context        = _responseContext;
 	    tupResponse.sBuffer.swap(response.sBuffer);
 	    tupResponse.sServantName   = _request.sServantName;
@@ -484,7 +483,7 @@ void Current::sendResponseImpl(int iRet, ResponsePacket& response, const map<str
         {
             tup::UniAttribute<> tarsAttr;
             tarsAttr.setVersion(_request.iVersion);
-            tarsAttr.encode(response.sBuffer);
+            tarsAttr.encode(tupResponse.sBuffer);
         }
         //iRet为0时,不记录在status里面,节省空间
         if(iRet != 0)

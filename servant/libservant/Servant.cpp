@@ -90,6 +90,12 @@ int Servant::dispatch(CurrentPtr current, vector<char> &buffer)
 {
     int ret = TARSSERVERUNKNOWNERR;
 
+    // TUP v2 uses a typed attribute map. Never dispatch it as a positional request.
+    if (current->getRequestVersion() == 2 && current->getBindAdapter()->isTarsProtocol())
+    {
+        return TARSSERVERDECODEERR;
+    }
+
     if (current->getFuncName() == "tars_ping")
     {
         TLOGTARS("[Servant::dispatch] tars_ping ok from [" << current->getIp() << ":" << current->getPort() << "]" << endl);
