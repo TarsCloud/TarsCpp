@@ -26,7 +26,7 @@ jobs:
     - name: configure
       env:
         TARSC_MIRROR: ${{ vars.TARSC_MIRROR }}
-      run: cmake -S . -B build -DCMAKE_DISABLE_FIND_PACKAGE_BISON=ON -DCMAKE_DISABLE_FIND_PACKAGE_FLEX=ON -DTARS_MYSQL=ON -DTARS_SSL=ON -DTARS_HTTP2=ON -DTARS_PROTOBUF=ON
+      run: cmake -S . -B build -DTARS_BUILD_TESTS=ON -DCMAKE_DISABLE_FIND_PACKAGE_BISON=ON -DCMAKE_DISABLE_FIND_PACKAGE_FLEX=ON -DTARS_MYSQL=ON -DTARS_SSL=ON -DTARS_HTTP2=ON -DTARS_PROTOBUF=ON
     - name: make
       shell: bash
       run: |
@@ -34,4 +34,5 @@ jobs:
           grep -Ei 'fatal error|error:|CMake Error|failed to download|status_code:|status_string:|undefined reference|not found|Error [1-9]' build.log | head -15 | sed 's/^/::error::/' || true
           exit 1
         fi
-
+    - name: Run SDK unit and loopback RPC tests
+      run: ctest --test-dir build -C Release --no-tests=error --output-on-failure

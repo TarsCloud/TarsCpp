@@ -51,5 +51,10 @@ add_subdirectory(mock)
 
 IF (NOT ${ONLY_LIB})
 add_subdirectory(examples)
+ENDIF()
+
+option(TARS_BUILD_TESTS "Build SDK tests without requiring examples" OFF)
+IF (TARS_BUILD_TESTS OR NOT ONLY_LIB)
+enable_testing()
 add_subdirectory(unit-test)
 ENDIF()

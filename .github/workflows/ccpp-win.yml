@@ -31,7 +31,7 @@ jobs:
     - name: configure
       env:
         TARSC_MIRROR: ${{ vars.TARSC_MIRROR }}
-      run: cmake -S . -B build -A x64 -DTARS_MYSQL=ON -DTARS_PROTOBUF=ON  -DTARS_SSL=ON
+      run: cmake -S . -B build -DTARS_BUILD_TESTS=ON -A x64 -DTARS_MYSQL=ON -DTARS_PROTOBUF=ON  -DTARS_SSL=ON
     - name: make
       run: |
         cmake --build build --config Release --parallel 3 2>&1 | Tee-Object build.log
@@ -39,3 +39,5 @@ jobs:
           Select-String -Path build.log -Pattern 'error |CMake Error|status_string:' | Select-Object -First 10 | ForEach-Object { Write-Host "::error::$($_.Line)" }
           exit 1
         }
+    - name: Run SDK unit and loopback RPC tests
+      run: ctest --test-dir build -C Release --no-tests=error --output-on-failure
