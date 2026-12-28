@@ -217,6 +217,14 @@ TEST_F(HelloTest, rpcFailsFastWhenConnectionRefusedSync)
 {
     auto comm = getCommunicator();
     HelloPrx prx = createRefusedProxy(comm.get());
+#if TARGET_PLATFORM_WINDOWS
+    // Winsock retries SYNs on a closed loopback port. Keep the connection
+    // deadline beyond those retries so this checks refusal, not SDK expiry.
+    prx->tars_connect_timeout(10000);
+    constexpr int refusalLimitMs = 8000;
+#else
+    constexpr int refusalLimitMs = 2000;
+#endif
     prx->tars_set_timeout(60000);
 
     const int64_t begin = TNOWMS;
@@ -231,7 +239,7 @@ TEST_F(HelloTest, rpcFailsFastWhenConnectionRefusedSync)
     }
 
     EXPECT_TRUE(connectionException);
-    EXPECT_LT(TNOWMS - begin, 2000);
+    EXPECT_LT(TNOWMS - begin, refusalLimitMs);
 }
 
 TEST_F(HelloTest, rpcFailsFastWhenConnectionRefusedAsync)
