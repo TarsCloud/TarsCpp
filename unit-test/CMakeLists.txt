@@ -29,3 +29,12 @@ add_test(NAME sdk_rpc COMMAND unit-test
     --gtest_filter=HelloTest.rpcSyncGlobalCommunicator:HelloTest.rpcASyncGlobalCommunicator:HelloTest.tupSync:HelloTest.pushSyncGlobalCommunicator:HelloTest.registryRpc:HelloTest.rpcFailsFastWhenConnectionRefusedSync)
 set_tests_properties(sdk_codec sdk_rpc PROPERTIES TIMEOUT 300 RUN_SERIAL TRUE)
 set_tests_properties(sdk_rpc PROPERTIES ENVIRONMENT "TARS_TEST_RPC_COUNT=32")
+
+# ExternalProject installs these DLLs outside the directory of unit-test.exe.
+# Scope the runtime search path to the tests, without changing the SDK install.
+if(WIN32 AND CMAKE_VERSION VERSION_GREATER_EQUAL 3.22)
+    foreach(dep openssl protobuf zlib)
+        set_property(TEST sdk_codec sdk_rpc APPEND PROPERTY ENVIRONMENT_MODIFICATION
+            "PATH=path_list_prepend:${CMAKE_BINARY_DIR}/src/${dep}/bin")
+    endforeach()
+endif()
