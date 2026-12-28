@@ -33,7 +33,9 @@ Rebuild applications with the new headers and library. TC_Mysql now keeps the cl
 
 ### Install the IDL compiler
 
-During configuration, CMake checks the host `tarsc` against `tarsc.lock` and automatically downloads and installs it if no matching binary is available. The shared cache defaults to `~/.tars/versions`. Set `TARSC_CACHE_DIR` to change it. Set `TARSC_AUTO_INSTALL=0` in the environment or pass `-DTARSC_AUTO_INSTALL=OFF` for local checks only. For offline installation, first run `sh scripts/install-tarsc.sh --assets DIRECTORY` (Windows PowerShell: `.\scripts\install-tarsc.ps1 -Assets DIRECTORY`) with the matching ZIP.
+During configuration, CMake checks the host `tarsc` against `tarsc.lock` and automatically installs it if no matching binary is available. The shared cache defaults to `~/.tars/versions`. Set `TARSC_CACHE_DIR` to change it. Set `TARSC_AUTO_INSTALL=0` in the environment or pass `-DTARSC_AUTO_INSTALL=OFF` for local checks only. To preinstall, run `sh scripts/install-tarsc.sh --assets DIRECTORY` (Windows PowerShell: `.\scripts\install-tarsc.ps1 -Assets DIRECTORY`) with the matching ZIP.
+
+Set `TARSC_ASSETS_DIR` to the absolute directory containing the host ZIP. Both the CNB and lockfile names work. If the ZIP is missing, the installer can download it unless `TARSC_OFFLINE=1`. A checksum failure stops installation.
 
 ### Compile and install
 

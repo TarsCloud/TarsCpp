@@ -26,7 +26,7 @@ tarsc --version
 cmake -P cmake/CheckTarsc.cmake
 ```
 
-For offline installation or an HTTP 404, obtain the matching ZIP and name it according to the host entry’s `file` field in the lock. Append `--assets /path/to/packages` or `-Assets C:\packages` to the install command. The shared cache defaults to `~/.tars/versions`. Set `TARSC_CACHE_DIR` to change it. An explicit `TARSC_EXECUTABLE` must be an absolute path to a binary that passes lock verification.
+Set `TARSC_ASSETS_DIR` to the absolute directory containing the host ZIP. Both the CNB and lockfile names work. If the ZIP is missing, the installer can download it unless `TARSC_OFFLINE=1`. A checksum failure stops installation. For manual installation, append `--assets /path/to/packages` or `-Assets C:\packages` to the install command. The shared cache defaults to `~/.tars/versions`. Set `TARSC_CACHE_DIR` to change it. An explicit `TARSC_EXECUTABLE` must be an absolute path to a binary that passes lock verification.
 
 ## Verify the SDK build
 

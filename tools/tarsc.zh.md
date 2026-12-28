@@ -26,7 +26,7 @@ tarsc --version
 cmake -P cmake/CheckTarsc.cmake
 ```
 
-离线安装或下载返回 404 时，按锁文件中宿主平台的 `file` 字段准备同批 ZIP，在安装命令后追加 `--assets /path/to/packages` 或 `-Assets C:\packages`。共享缓存默认位于 `~/.tars/versions`，可通过 `TARSC_CACHE_DIR` 指定。若显式设置了 `TARSC_EXECUTABLE`，请确认它是通过锁文件校验的绝对路径。
+将环境变量 `TARSC_ASSETS_DIR` 设为宿主机 ZIP 所在目录的绝对路径。CNB 原文件名和锁文件中的名称均可使用。缺包时默认尝试下载，设置 `TARSC_OFFLINE=1` 可禁止联网。校验失败会停止安装。手动安装时，在安装命令后追加 `--assets /path/to/packages` 或 `-Assets C:\packages`。共享缓存默认位于 `~/.tars/versions`，可通过 `TARSC_CACHE_DIR` 指定。若显式设置了 `TARSC_EXECUTABLE`，请确认它是通过锁文件校验的绝对路径。
 
 ## 验证 SDK 构建
 
