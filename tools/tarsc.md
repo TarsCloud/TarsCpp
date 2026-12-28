@@ -4,7 +4,7 @@
 
 ## Install the host compiler
 
-Run the Bash or PowerShell block from the TarsCpp source root before configuring CMake. The installer selects the host package from `tarsc.lock`, downloads it from CNB Maven by default and checks the SHA-256 of both the ZIP and the executable. Resolution only looks up a verified local binary. The commands add its directory to PATH for this terminal.
+CMake installs the host compiler as needed during configuration. Pass `-DTARSC_AUTO_INSTALL=OFF` to disable automatic installation. To install manually, run the Bash or PowerShell block from the TarsCpp source root. The installer selects the host package from `tarsc.lock`, downloads it from CNB Maven by default and checks the SHA-256 of both the ZIP and the executable. Resolution only looks up a verified local binary. The commands add its directory to PATH for this terminal.
 
 ```bash
 set -e

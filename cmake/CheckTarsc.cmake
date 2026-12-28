@@ -1,12 +1,17 @@
-# Resolve only. Installing a tool is always an explicit developer action.
 get_filename_component(_root "${CMAKE_CURRENT_LIST_DIR}/.." ABSOLUTE)
 set(TARSC_RESOLVED_LOCK "${_root}/tarsc.lock")
 if(CMAKE_HOST_WIN32)
     set(_script "${_root}/scripts/install-tarsc.ps1")
-    set(_resolve powershell.exe -NoProfile -NonInteractive -ExecutionPolicy Bypass -File "${_script}" -Resolve)
+    set(_installer powershell.exe -NoProfile -NonInteractive -ExecutionPolicy Bypass -File "${_script}")
+    set(_resolve_flag -Resolve)
 else()
     set(_script "${_root}/scripts/install-tarsc.sh")
-    set(_resolve sh "${_script}" --resolve)
+    set(_installer sh "${_script}")
+    set(_resolve_flag --resolve)
+endif()
+# Keep standalone cmake -P checks read-only.
+if(CMAKE_SCRIPT_MODE_FILE OR NOT TARSC_AUTO_INSTALL)
+    list(APPEND _installer "${_resolve_flag}")
 endif()
 set(_env)
 foreach(_key TARSC_EXECUTABLE TARSC_BIN)
@@ -14,7 +19,7 @@ foreach(_key TARSC_EXECUTABLE TARSC_BIN)
         list(APPEND _env "${_key}=${${_key}}")
     endif()
 endforeach()
-execute_process(COMMAND "${CMAKE_COMMAND}" -E env ${_env} ${_resolve}
+execute_process(COMMAND "${CMAKE_COMMAND}" -E env ${_env} ${_installer}
     RESULT_VARIABLE _rc OUTPUT_VARIABLE _tool OUTPUT_STRIP_TRAILING_WHITESPACE
     ERROR_VARIABLE _diagnostic)
 if(NOT "${_rc}" STREQUAL "0" OR NOT EXISTS "${_tool}")

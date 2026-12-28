@@ -4,7 +4,7 @@
 
 ## 安装宿主机编译器
 
-在 TarsCpp 源码根目录选择 Bash 或 PowerShell 执行对应命令。首次配置 CMake 前，安装脚本按 `tarsc.lock` 选择宿主机版本，默认从 CNB Maven 下载并校验 ZIP 和程序的 SHA-256。`--resolve` 只查找已验证的程序。下面把它加入当前终端的 PATH，后续可直接运行 `tarsc`。
+配置 CMake 时默认按需安装宿主机编译器，传入 `-DTARSC_AUTO_INSTALL=OFF` 可关闭自动安装。如需手动安装，在 TarsCpp 源码根目录执行下方 Bash 或 PowerShell 命令。安装脚本按 `tarsc.lock` 选择宿主机版本，默认从 CNB Maven 下载并校验 ZIP 和程序的 SHA-256。`--resolve` 只查找已验证的程序。下面把它加入当前终端的 PATH，后续可直接运行 `tarsc`。
 
 ```bash
 set -e

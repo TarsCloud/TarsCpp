@@ -33,15 +33,13 @@ Rebuild applications with the new headers and library. TC_Mysql now keeps the cl
 
 ### Install the IDL compiler
 
-Before configuring CMake, run `sh scripts/install-tarsc.sh` or `.\scripts\install-tarsc.ps1` in Windows PowerShell. The installer verifies the host tool against `tarsc.lock` and shares it through `~/.tars/versions` or `TARSC_CACHE_DIR`. For offline use, pass `--assets DIRECTORY` (PowerShell `-Assets DIRECTORY`) with the matching ZIP.
+During configuration, CMake checks the host `tarsc` against `tarsc.lock` and automatically downloads and installs it if no matching binary is available. The shared cache defaults to `~/.tars/versions`. Set `TARSC_CACHE_DIR` to change it. Pass `-DTARSC_AUTO_INSTALL=OFF` for local checks only. For offline installation, first run `sh scripts/install-tarsc.sh --assets DIRECTORY` (Windows PowerShell: `.\scripts\install-tarsc.ps1 -Assets DIRECTORY`) with the matching ZIP.
 
 ### Compile and install
 
 ```bash
 git clone https://github.com/TarsCloud/TarsCpp.git --recursive
 cd TarsCpp
-sh scripts/install-tarsc.sh
-cmake -P cmake/CheckTarsc.cmake
 cmake -S . -B build
 cmake --build build --parallel 4
 cmake --install build

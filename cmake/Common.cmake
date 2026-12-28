@@ -117,6 +117,7 @@ IF (WIN32)
 ENDIF ()
 
 #-------------------------------------------------------------
+option(TARSC_AUTO_INSTALL "Install the locked host tarsc if missing during configuration" ON)
 include("${CMAKE_CURRENT_LIST_DIR}/CheckTarsc.cmake")
 include("${CMAKE_CURRENT_LIST_DIR}/../servant/makefile/tars-compiler.cmake")
 set(TARS2CPP "${CMAKE_BINARY_DIR}/bin/tars2cpp" CACHE STRING "set tars2cpp")
