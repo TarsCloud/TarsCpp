@@ -33,7 +33,7 @@ MySQL C API | 26.10.0.1（Innovation）
 
 ### 安装 IDL 编译器
 
-配置 CMake 时，安装脚本会按 `tarsc.lock` 校验本机的 `tarsc`，找不到匹配版本时自动下载安装。共享缓存默认位于 `~/.tars/versions`，可用环境变量 `TARSC_CACHE_DIR` 指定。传入 `-DTARSC_AUTO_INSTALL=OFF` 可仅检查本机。离线时可先用匹配的 ZIP 执行 `sh scripts/install-tarsc.sh --assets 目录`（Windows PowerShell 用 `.\scripts\install-tarsc.ps1 -Assets 目录`）。
+配置 CMake 时，安装脚本会按 `tarsc.lock` 校验本机的 `tarsc`，找不到匹配版本时自动下载安装。共享缓存默认位于 `~/.tars/versions`，可用环境变量 `TARSC_CACHE_DIR` 指定。设置环境变量 `TARSC_AUTO_INSTALL=0` 或传入 `-DTARSC_AUTO_INSTALL=OFF` 可仅检查本机。离线时可先用匹配的 ZIP 执行 `sh scripts/install-tarsc.sh --assets 目录`（Windows PowerShell 用 `.\scripts\install-tarsc.ps1 -Assets 目录`）。
 
 ### 编译和安装
 
