@@ -1027,9 +1027,7 @@ void ServantProxy::invoke(ReqMessage *msg, bool bCoroAsync)
         {
         	assert(msg->pMonitor);
 
-			msg->pMonitor->wait();
-
-			if(!msg->pMonitor->bMonitorFin)
+			if(!msg->pMonitor->wait())
 			{
 				TLOGERROR("[ServantProxy::invoke communicator terminate]" << endl);
 				throw TarsCommunicatorException("communicator terminate");
@@ -1045,7 +1043,7 @@ void ServantProxy::invoke(ReqMessage *msg, bool bCoroAsync)
 //        assert(msg->eStatus != ReqMessage::REQ_REQ);
 
 	    if(msg->adapter) {
-		    pSptd->_data._szHost = msg->adapter->endpoint().desc();
+		    pSptd->_data._szHost = msg->data._szHost;
 	    }
 
         if(msg->eStatus == ReqMessage::REQ_RSP && msg->response->iRet == TARSSERVERSUCCESS)
@@ -1068,7 +1066,7 @@ void ServantProxy::invoke(ReqMessage *msg, bool bCoroAsync)
         os << ",servant:" << msg->pObjectProxy->name() << ",func:" << msg->request.sFuncName;
 
         if (msg->adapter)
-            os << ",adapter:" << msg->adapter->endpoint().desc();
+            os << ",adapter:" << msg->data._szHost;
 
         os << ",reqid:" << msg->request.iRequestId << "]";
 

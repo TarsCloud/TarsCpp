@@ -26,32 +26,64 @@ namespace tars
 {
 
 
-TC_ThreadControl::TC_ThreadControl(std::thread *th) : _th(th)
+// Each start publishes a distinct handle. Copies of a control retain their
+// original generation, including its synchronization for join and detach.
+struct TC_ThreadControl::Handle
 {
-	assert(_th != NULL);
+    explicit Handle(std::thread *external = nullptr) : thread(external ? external : &owned) {}
+    ~Handle() { if (owned.joinable()) owned.detach(); }
+    std::thread owned;
+    std::thread *thread;
+    std::mutex mutex;
+    std::condition_variable done;
+    bool joining = false;
+    std::thread::id joiningId;
+};
+
+TC_ThreadControl::TC_ThreadControl(std::thread *th) : _handle(std::make_shared<Handle>(th))
+{
+    assert(th);
 }
 
 void TC_ThreadControl::join()
 {
-    if (std::this_thread::get_id() == _th->get_id())
+    auto h = _handle;
+    if (!h) return;
+    std::unique_lock<std::mutex> lock(h->mutex);
+    if (std::this_thread::get_id() == (h->joining ? h->joiningId : h->thread->get_id()))
+        throw TC_ThreadThreadControl_Exception("[TC_ThreadControl::join] cannot join self");
+    h->done.wait(lock, [&]{ return !h->joining; });
+    if (!h->thread->joinable()) return;
+    h->joiningId = h->thread->get_id();
+    h->joining = true;
+    // Worker callbacks may themselves query id(). Never join under this mutex.
+    lock.unlock();
+    try { h->thread->join(); }
+    catch (...)
     {
-        throw TC_ThreadThreadControl_Exception("[TC_ThreadControl::join] can't be called in the same thread");
+        lock.lock();
+        h->joining = false;
+        h->done.notify_all();
+        throw;
     }
-
-    if (_th->joinable())
-    {
-    	_th->join();
-    }
+    lock.lock();
+    h->joining = false;
+    h->done.notify_all();
 }
 
 void TC_ThreadControl::detach()
 {
-    _th->detach();
+    if (!_handle) return;
+    std::lock_guard<std::mutex> lock(_handle->mutex);
+    if (!_handle->joining && _handle->thread->joinable())
+        _handle->thread->detach();
 }
 
 std::thread::id TC_ThreadControl::id() const
 {
-    return _th->get_id();
+    if (!_handle) return std::thread::id();
+    std::lock_guard<std::mutex> lock(_handle->mutex);
+    return _handle->joining ? _handle->joiningId : _handle->thread->get_id();
 }
 
 void TC_ThreadControl::sleep(int64_t millsecond)
@@ -64,24 +96,11 @@ void TC_ThreadControl::yield()
     std::this_thread::yield();
 }
 
-TC_Thread::TC_Thread(const string &threadName) : _threadName(threadName), _running(false), _th(NULL)
+TC_Thread::TC_Thread(const string &threadName) : _threadName(threadName), _running(false)
 {
 }
 
-TC_Thread::~TC_Thread()
-{
-    if (_th != NULL)
-    {
-        //如果资源没有被detach或者被join，则自己释放
-        if (_th->joinable())
-        {
-            _th->detach();
-        }
-
-        delete _th;
-        _th = NULL;
-    }
-}
+TC_Thread::~TC_Thread() = default;
 
 void TC_Thread::setThreadName(const string &threadName)
 {
@@ -135,23 +154,32 @@ TC_ThreadControl TC_Thread::start()
 {
     TC_ThreadLock::Lock sync(_lock);
 
-    if (_running)
+    if (_running || _starting)
     {
         throw TC_ThreadThreadControl_Exception("[TC_Thread::start] thread has start");
     }
 
+    // A finished worker can be restarted. Reap its native handle before
+    // replacing it, including the case where the caller already joined it.
+    join();
+    auto handle = std::make_shared<TC_ThreadControl::Handle>();
+    _starting = true;
+    _running = true;
     try
     {
-        _th = new std::thread(&TC_Thread::threadEntry, this);
+        handle->owned = std::thread(&TC_Thread::threadEntry, this);
     }
     catch(exception &ex)
     {
+        _starting = false;
+        _running = false;
         throw TC_ThreadThreadControl_Exception("[TC_Thread::start] thread start error:" + string(ex.what()));
     }
 
+    std::atomic_store(&_handle, handle);
     _lock.wait();
-
-    return TC_ThreadControl(_th);
+    _starting = false;
+    return TC_ThreadControl(handle);
 }
 
 void TC_Thread::coroutineEntry(TC_Thread *pThread, uint32_t iPoolSize, size_t iStackSize, bool autoQuit)
@@ -176,71 +204,68 @@ void TC_Thread::coroutineEntry(TC_Thread *pThread, uint32_t iPoolSize, size_t iS
 
 	pThread->_scheduler->run();
 
-    pThread->_running = false;
-
     pThread->_scheduler.reset();
     TC_CoroutineScheduler::reset();
+    pThread->_running = false;
 }
 
 TC_ThreadControl TC_Thread::startCoroutine(uint32_t iPoolSize, size_t iStackSize, bool autoQuit)
 {
     TC_ThreadLock::Lock sync(_lock);
 
-    if (_running)
+    if (_running || _starting)
     {
         throw TC_ThreadThreadControl_Exception("[TC_Thread::startCoroutine] thread has start");
     }
 
+    // A finished worker can be restarted. Reap its native handle before
+    // replacing it, including the case where the caller already joined it.
+    join();
+    auto handle = std::make_shared<TC_ThreadControl::Handle>();
+    _starting = true;
+    _running = true;
     try
     {
-        _th = new std::thread(&TC_Thread::coroutineEntry, this, iPoolSize, iStackSize, autoQuit);
+        handle->owned = std::thread(&TC_Thread::coroutineEntry, this, iPoolSize, iStackSize, autoQuit);
     }
     catch(exception &ex)
     {
+        _starting = false;
+        _running = false;
         throw TC_ThreadThreadControl_Exception("[TC_Thread::startCoroutine] thread start error:" + string(ex.what()));
     }
 
+    std::atomic_store(&_handle, handle);
     _lock.wait();
-
-    return TC_ThreadControl(_th);
+    _starting = false;
+    return TC_ThreadControl(handle);
     
 }
 
 void TC_Thread::join()
 {
-    if(!_th)
-    {
-        return;
-    }
-    if (std::this_thread::get_id() == _th->get_id())
-    {
-        throw TC_ThreadThreadControl_Exception("[TC_Thread::join] can't be called in the same thread");
-    }
-
-    if (_th->joinable())
-    {
-        _th->join();
-    }
+    getThreadControl().join();
 }
 
 bool TC_Thread::joinable()
 {
-    if(!_th)
-    {
-        return false;
-    }
-
-    return _th->joinable();
+    return getThreadControl().id() != std::thread::id();
 }
 
 void TC_Thread::detach()
 {
-    _th->detach();
+    getThreadControl().detach();
 }
 
-TC_ThreadControl TC_Thread::getThreadControl() 
+std::thread* TC_Thread::getThread()
 {
-    return TC_ThreadControl(_th);
+    auto h = std::atomic_load(&_handle);
+    return h ? h->thread : nullptr;
+}
+
+TC_ThreadControl TC_Thread::getThreadControl()
+{
+    return TC_ThreadControl(std::atomic_load(&_handle));
 }
 
 bool TC_Thread::isAlive() const

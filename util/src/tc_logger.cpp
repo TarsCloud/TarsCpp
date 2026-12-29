@@ -31,7 +31,7 @@ static int init_global_debug_log()
 }
 static int __global_logger_debug_init__ = init_global_debug_log();
 
-bool TC_LoggerRoll::_bDyeingFlag = false;
+std::atomic<bool> TC_LoggerRoll::_bDyeingFlag{false};
 TC_SpinLock TC_LoggerRoll::_mutexDyeing;
 unordered_map<uint64_t, string>  TC_LoggerRoll::_mapThreadID;
 
@@ -43,33 +43,33 @@ void TC_LoggerRoll::setupThread(TC_LoggerThreadGroup *pThreadGroup)
 {
 	assert(pThreadGroup != NULL);
 
-	unSetupThread();
-
-	std::lock_guard<std::mutex> lock(_mutex);
-
-	_pThreadGroup = pThreadGroup;
-
-	TC_LoggerRollPtr self = this;
-
-	_pThreadGroup->registerLogger(self);
+    TC_LoggerRollPtr self = this;
+    {
+        std::lock_guard<std::mutex> lock(_mutex);
+        if (_pThreadGroup == pThreadGroup)
+            return;
+        if (_pThreadGroup)
+            _pThreadGroup->unRegisterLogger(self);
+        pThreadGroup->registerLogger(self);
+        _pThreadGroup = pThreadGroup;
+    }
+    flush();
 }
 
 void TC_LoggerRoll::unSetupThread()
 {
-	std::lock_guard<std::mutex> lock(_mutex);
-
-	if (_pThreadGroup != NULL)
-	{
-		_pThreadGroup->flush();
-
-		TC_LoggerRollPtr self = this;
-
-		_pThreadGroup->unRegisterLogger(self);
-
-		_pThreadGroup = NULL;
-	}
-
-	flush();
+    TC_LoggerRollPtr self;
+    {
+        std::lock_guard<std::mutex> lock(_mutex);
+        if (_pThreadGroup)
+        {
+            self = this;
+            _pThreadGroup->unRegisterLogger(self);
+            _pThreadGroup = nullptr;
+        }
+    }
+    // Never call virtual output code while holding the registration lock.
+    flush();
 }
 
 void TC_LoggerRoll::write(const pair<std::size_t, string> &buffer)
@@ -85,17 +85,17 @@ void TC_LoggerRoll::write(const pair<std::size_t, string> &buffer)
 		}
 	}
 
-	if (_pThreadGroup)
-	{
-		_buffer.push_back(make_pair(ThreadID, buffer.second));
-	}
-	else
-	{
-		//同步记录日志
-		deque<pair<size_t, string> > ds;
-		ds.push_back(make_pair(ThreadID, buffer.second));
-		roll(ds);
-	}
+    {
+        std::lock_guard<std::mutex> lock(_mutex);
+        if (_pThreadGroup)
+        {
+            _buffer.push_back(make_pair(ThreadID, buffer.second));
+            return;
+        }
+    }
+    deque<pair<size_t, string> > ds;
+    ds.push_back(make_pair(ThreadID, buffer.second));
+    roll(ds);
 }
 
 void TC_LoggerRoll::flush()
@@ -123,14 +123,16 @@ TC_LoggerThreadGroup::~TC_LoggerThreadGroup()
 
 void TC_LoggerThreadGroup::start(int iThreadNum)
 {
-	if(!_thread)
-	{
+	std::lock_guard<std::mutex> lock(_mutex);
+    if(!_thread && !_bTerminate)
+    {
 		_thread.reset(new std::thread(&TC_LoggerThreadGroup::run, this));
 	}
 }
 
 bool TC_LoggerThreadGroup::isStart()
 {
+    std::lock_guard<std::mutex> lock(_mutex);
     return _thread.get() != nullptr;
 }
 
@@ -150,22 +152,18 @@ void TC_LoggerThreadGroup::unRegisterLogger(TC_LoggerRollPtr &l)
 
 void TC_LoggerThreadGroup::terminate()
 {
-	if (_bTerminate)
-		return;
-
-    flush();
-
+    decltype(_thread) worker;
     {
-		std::unique_lock<std::mutex> lock(_mutex);
+        std::lock_guard<std::mutex> lock(_mutex);
+        if (_bTerminate)
+            return;
         _bTerminate = true;
+        worker.swap(_thread);
         _cond.notify_all();
     }
-
-    if (_thread)
-    {
-        _thread->join();
-        _thread.reset();
-    }
+    if (worker)
+        worker->join();
+    flush();
 }
 
 void TC_LoggerThreadGroup::flush()
@@ -197,16 +195,13 @@ void TC_LoggerThreadGroup::flush()
 
 void TC_LoggerThreadGroup::run()
 {
-	while (!_bTerminate)
-	{
-		//100ms
-		{
-			std::unique_lock<std::mutex> lock(_mutex);
-			_cond.wait_for(lock, std::chrono::milliseconds(100));
-		}
-
-		flush();
-	}
+    std::unique_lock<std::mutex> lock(_mutex);
+    while (!_cond.wait_for(lock, std::chrono::milliseconds(100), [this]{ return _bTerminate; }))
+    {
+        lock.unlock();
+        flush();
+        lock.lock();
+    }
 }
 
 //////////////////////////////////////////////////////////////////////////////////

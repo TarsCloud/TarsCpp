@@ -119,7 +119,7 @@ void ObjectProxy::invoke(ReqMessage * msg)
     if(bFirst)
     {
         //判断是否请求过主控
-        bool bRet = _reqTimeoutQueue.push(msg,msg->request.iTimeout+msg->iBeginTime);
+        bool bRet = _reqTimeoutQueue.pushSteady(msg,msg->request.iTimeout+msg->beginSteadyMs);
 
         assert(bRet);
 
@@ -145,7 +145,7 @@ void ObjectProxy::invoke(ReqMessage * msg)
 	if(!msg->adapter->trans()->hasConnected())
     {
 
-		bool bRet = _reqTimeoutQueue.push(msg, this->_servantProxy->tars_connect_timeout() + msg->iBeginTime);
+		bool bRet = _reqTimeoutQueue.pushSteady(msg, this->_servantProxy->tars_connect_timeout() + msg->beginSteadyMs);
 
 		assert(bRet);
 
@@ -211,7 +211,7 @@ void ObjectProxy::retryRequest(ReqMessage *msg, AdapterProxy *failedAdapter)
 
     if (bFirst)
     {
-        _reqTimeoutQueue.push(msg, msg->request.iTimeout + msg->iBeginTime);
+        _reqTimeoutQueue.pushSteady(msg, msg->request.iTimeout + msg->beginSteadyMs);
         return;
     }
 
@@ -235,7 +235,7 @@ void ObjectProxy::retryRequest(ReqMessage *msg, AdapterProxy *failedAdapter)
     msg->adapter = adapterProxy;
     if (!adapterProxy->trans()->hasConnected())
     {
-        _reqTimeoutQueue.push(msg, msg->request.iTimeout + msg->iBeginTime);
+        _reqTimeoutQueue.pushSteady(msg, msg->request.iTimeout + msg->beginSteadyMs);
         return;
     }
 
@@ -310,6 +310,7 @@ void ObjectProxy::doInvokeException(ReqMessage * msg)
 
     if (msg->adapter)
     {
+        msg->data._szHost = msg->adapter->endpoint().desc();
         msg->adapter->stat(msg);
     }
 

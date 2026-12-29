@@ -567,6 +567,7 @@ private:
 
     struct OutterUpdate
     {
+        int64_t receivedAtMs;
         set<EndpointInfo> active;
         set<EndpointInfo> inactive;
     };

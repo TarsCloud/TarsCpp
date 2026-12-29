@@ -15,6 +15,7 @@
  */
 #pragma once
 
+#include "util/tc_steady_clock.h"
 #include <util/tc_network_buffer.h>
 #include "util/tc_autoptr.h"
 #include "util/tc_monitor.h"
@@ -197,6 +198,7 @@ struct SVT_DLL_API ReqMessage : public TC_HandleBase
 
 	ReqMonitor                  *pMonitor       = NULL;      //用于同步的monitor
 
+    int64_t                     beginSteadyMs = TC_SteadyClock::ms();
     int64_t                     iBeginTime      = 0;     //请求时间
     int64_t                     iEndTime        = 0;       //完成时间
 
@@ -225,7 +227,7 @@ struct ReqMonitor
 
 	ReqMonitor(ReqMessage *m) : msg(m) {}
 
-	void wait();
+	bool wait();
 	void notify();
 };
 

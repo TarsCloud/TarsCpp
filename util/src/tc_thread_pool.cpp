@@ -133,7 +133,7 @@ bool TC_ThreadPool::get(TaskFuncPtr& task)
         task = std::move(_tasks.front());
 
         _tasks.pop();
-
+        ++_atomic; // Publish ownership before releasing the queue lock.
         return true;
     }
 
@@ -162,10 +162,9 @@ void TC_ThreadPool::run()
         bool ok = get(task);
         if (ok)
         {
-            ++_atomic;
             try
             {
-                if (task->_expireTime != 0 && task->_expireTime  < TNOWMS )
+                if (task->_expireTime != 0 && task->_expireTime  < TC_SteadyClock::ms() )
                 {
                     //超时任务，是否需要处理?
                 }
@@ -178,10 +177,10 @@ void TC_ThreadPool::run()
             {
             }
 
-            --_atomic;
 
             //任务都执行完毕了
             std::unique_lock<std::mutex> lock(_mutex);
+            --_atomic;
             if (_atomic == 0 && _tasks.empty())
             {
                 _condition.notify_all();

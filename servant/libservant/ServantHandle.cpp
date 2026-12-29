@@ -14,6 +14,7 @@
  * specific language governing permissions and limitations under the License.
  */
 
+#include <chrono>
 #include "util/tc_thread_pool.h"
 #include "util/tc_thread_storage.h"
 #include "util/tc_timeprovider.h"
@@ -193,9 +194,11 @@ void ServantHandle::initialize()
 
 void ServantHandle::heartbeat()
 {
-    time_t fcur = TNOW;
+    const auto fcur = std::chrono::duration_cast<std::chrono::seconds>(
+        std::chrono::steady_clock::now().time_since_epoch()).count();
+    const auto last = _bindAdapter->getHeartBeatTime();
 
-    if (abs(fcur - _bindAdapter->getHeartBeatTime()) > HEART_BEAT_INTERVAL)
+    if (last == 0 || fcur - last >= HEART_BEAT_INTERVAL)
     {
         _bindAdapter->setHeartBeatTime(fcur);
 
@@ -242,7 +245,7 @@ CurrentPtr ServantHandle::createCurrent(const shared_ptr<TC_EpollServer::RecvCon
         if (current->_request.iTimeout > 0)
         {
             int64_t now = static_cast<int64_t>(nowUs / 1000);
-            if ((now - data->recvTimeStamp()) > current->_request.iTimeout)
+            if (data->queueElapsedMs() > current->_request.iTimeout)
             {
                 //上报超时数目
                 if (adapter->_pReportTimeoutNum)

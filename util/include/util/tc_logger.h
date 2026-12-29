@@ -38,6 +38,7 @@
 #include <set>
 #include <chrono>
 #include <thread>
+#include <atomic>
 #include <stdlib.h>
 
 #if TARGET_PLATFORM_LINUX||TARGET_PLATFORM_IOS
@@ -251,7 +252,7 @@ namespace tars
 		 * 是否已经染色的标志
 		 * A mark that has been stained or not
 		 */
-		static bool _bDyeingFlag;
+		static std::atomic<bool> _bDyeingFlag;
 
 		/**
 		 * 染色用锁
@@ -1026,7 +1027,7 @@ namespace tars
 		* 日志最高等级
 		* Log Highest Level
 		*/
-		int _level;
+		std::atomic<int> _level{0};
 
 		/**
 		 * buffer

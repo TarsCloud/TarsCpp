@@ -20,6 +20,8 @@
 namespace tars
 {
 
+constexpr uint64_t TC_TimerBase::STEADY_TAG;
+
 TC_TimerBase::~TC_TimerBase()
 {
 }
@@ -123,25 +125,16 @@ int64_t TC_TimerBase::post(const shared_ptr<TC_TimerBase::Func> & event, bool re
 		_mapEvent[uniqId] = event;
 	}
 
-	_mapTimer[event->_fireMillseconds].insert(uniqId);
+    const auto key = event->_fireMillseconds;
+    auto head = key >= STEADY_TAG ? _mapTimer.lower_bound(STEADY_TAG) : _mapTimer.begin();
+    const bool wake = head == _mapTimer.end() || key < head->first;
+    _mapTimer[key].insert(uniqId);
+    if (wake)
+    {
+        _nextTimer = nextTimerLocked();
+        onAddTimer();
+    }
 
-	// LOG_CONSOLE_DEBUG << "fireMillseconds:" << event->_fireMillseconds << ", " << TNOWMS << ", " << event->_fireMillseconds - TNOWMS << endl;
-
-	if (_nextTimer < 0)
-	{
-		//无下一个事件了, 且还没有wait, 不需要onAddTimer去唤醒wait(在epoll wait醒来后,把定时器处理完, 如果是重复定时器, 就会进入这种状态)
-		_nextTimer = event->_fireMillseconds;
-		onAddTimer();
-	}
-	else if(event->_fireMillseconds < (uint64_t)_nextTimer)
-	{
-		//新时间更近, 需要唤醒wait, 等到最新时间上
-		_nextTimer = (uint64_t)event->_fireMillseconds;
-		onAddTimer();
-	}
-
-	// LOG_CONSOLE_DEBUG << _nextTimer << ", " << TNOWMS - _nextTimer << endl;
-	
 	return uniqId;
 }
 
@@ -185,44 +178,79 @@ int64_t TC_TimerBase::fireEvents(int64_t ms)
 
 	std::lock_guard <std::mutex> lock(_mutex);
 
-	int64_t waitTime = ms;
+    return waitTimeLocked(ms);
+}
 
-	if(_nextTimer > 0)
-	{
-		waitTime = _nextTimer - TNOWMS;
-	}
+int64_t TC_TimerBase::waitTimeLocked(int64_t fallback) const
+{
+    if (_mapTimer.empty())
+        return fallback;
 
-	if(waitTime < 0)
-	{
-		waitTime = 0;
-	}
+    auto first = _mapTimer.begin();
+    int64_t wait = INT64_MAX;
+    if (first->first < STEADY_TAG)
+    {
+        wait = int64_t(first->first) - int64_t(TNOWMS);
+        // A wall-clock step cannot wake wait_for or epoll_wait by itself.
+        wait = (std::min)(wait, int64_t(1000));
+        first = _mapTimer.lower_bound(STEADY_TAG);
+    }
+    if (first != _mapTimer.end())
+        wait = (std::min)(wait, int64_t(first->first - STEADY_TAG) - steadyMs());
 
-	return waitTime;
+    // epoll_wait accepts a signed int. Also avoid overflowing wait_for on long delays.
+    return (std::min)(int64_t(INT32_MAX), (std::max)(int64_t(0), wait));
+}
+
+int64_t TC_TimerBase::nextTimerLocked() const
+{
+    if (_mapTimer.empty())
+        return -1;
+    auto first = _mapTimer.begin();
+    int64_t next = INT64_MAX;
+    if (first->first < STEADY_TAG)
+    {
+        next = int64_t(first->first);
+        first = _mapTimer.lower_bound(STEADY_TAG);
+    }
+    if (first != _mapTimer.end())
+    {
+        const int64_t now = TNOWMS;
+        const auto remaining = int64_t(first->first - STEADY_TAG) - steadyMs();
+        next = (std::min)(next, now + (std::min)(remaining, INT64_MAX - now));
+    }
+    return next;
+}
+
+int64_t TC_TimerBase::nextTimer() const
+{
+    std::lock_guard<std::mutex> lock(_mutex);
+    return nextTimerLocked();
+}
+
+void TC_TimerBase::collectDueLocked(EVENT_SET &events, uint64_t wall, int64_t steady)
+{
+    auto it = _mapTimer.begin();
+    while (it != _mapTimer.end() && it->first <= wall && it->first < STEADY_TAG)
+    {
+        events.insert(it->second.begin(), it->second.end());
+        it = _mapTimer.erase(it);
+    }
+    if (it != _mapTimer.end() && it->first < STEADY_TAG)
+        it = _mapTimer.lower_bound(STEADY_TAG);
+    while (it != _mapTimer.end() && it->first <= (STEADY_TAG | uint64_t(steady)))
+    {
+        events.insert(it->second.begin(), it->second.end());
+        it = _mapTimer.erase(it);
+    }
 }
 
 int64_t TC_TimerBase::getEvents(TC_TimerBase::EVENT_SET &el)
 {
-	std::unique_lock <std::mutex> lock(_mutex);
-
-	_nextTimer = -1;
-
-	for (auto it = _mapTimer.begin(); it != _mapTimer.end();)
-	{
-		if ((uint64_t)it->first <= TNOWMS)
-		{
-			//时间过了, 有事件需要触发了
-			el.insert(it->second.begin(), it->second.end());
-			_mapTimer.erase(it++);
-		}
-		else
-		{
-			//时间还没到
-			_nextTimer = it->first;
-			break;
-		}
-	}
-
-	return _nextTimer;
+    std::lock_guard<std::mutex> lock(_mutex);
+    collectDueLocked(el, TNOWMS, steadyMs());
+    _nextTimer = nextTimerLocked();
+    return _nextTimer;
 }
 
 ///////////////////////////////////////////////////////////////////////////////////////////////////
@@ -291,13 +319,10 @@ void TC_Timer::run()
 
 			std::unique_lock <std::mutex> lock(_mutex);
 
-			uint64_t ms = 1000;
-			
-			if (_nextTimer > 0)
-			{
-				ms = _nextTimer - TNOWMS;
-			}
-			_cond.wait_for(lock, std::chrono::milliseconds(ms));
+            if (_terminate)
+                break;
+            const auto ms = waitTimeLocked(1000);
+            _cond.wait_for(lock, std::chrono::milliseconds(ms));
 		}
 		catch (exception & ex) {
 			cerr << ex.what() << endl;

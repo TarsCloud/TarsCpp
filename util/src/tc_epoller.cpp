@@ -179,6 +179,7 @@ TC_Epoller::TC_Epoller()
 
 TC_Epoller::~TC_Epoller()
 {
+    cancelCallbacks();
 	if(_notify != nullptr)
 	{
         delete _notify;
@@ -272,6 +273,7 @@ int TC_Epoller::ctrl(SOCKET_TYPE fd, uint64_t data, uint32_t events, int op)
 
 void TC_Epoller::create(int size, bool createNotify)
 {
+    _terminate = false;
 #if TARGET_PLATFORM_IOS
     _iEpollfd = kqueue();
 #else
@@ -302,11 +304,14 @@ void TC_Epoller::create(int size, bool createNotify)
 
 void TC_Epoller::close()
 {
-	if(_notify != nullptr)
-	{
-        delete _notify;
-		_notify = nullptr;
-	}
+    cancelCallbacks();
+    std::unique_ptr<NotifyInfo> wake;
+    {
+        std::lock_guard<std::mutex> lock(_callbackMutex);
+        wake.reset(_notify);
+        _notify = nullptr;
+    }
+    wake.reset();
 
 #if TARGET_PLATFORM_LINUX || TARGET_PLATFORM_IOS
 //    LOG_CONSOLE_DEBUG << endl;
@@ -475,6 +480,7 @@ uint64_t TC_Epoller::getU64(const epoll_event &ev)
 
 void TC_Epoller::terminate()
 {
+    cancelCallbacks();
 	//清空定时任务
 	clear();
 
@@ -490,71 +496,81 @@ void TC_Epoller::reset()
 	_terminate = false;
 }
 
+bool TC_Epoller::enqueueCallback(const std::shared_ptr<PendingCallback> &task)
+{
+    std::lock_guard<std::mutex> lock(_callbackMutex);
+    if (_terminate) return false;
+    if (!_notify)
+    {
+        // Also support loops created without an initial wakeup descriptor.
+        std::unique_ptr<NotifyInfo> wake(new NotifyInfo);
+        wake->init(this);
+        wake->getEpollInfo()->add(EPOLLIN);
+        _notify = wake.release();
+    }
+    _pending.push_back(task);
+    _notify->getEpollInfo()->mod(EPOLLOUT);
+    return true;
+}
+
+void TC_Epoller::cancelCallbacks()
+{
+    std::list<std::shared_ptr<PendingCallback>> cancelled;
+    {
+        std::lock_guard<std::mutex> lock(_callbackMutex);
+        _terminate = true;
+        cancelled.swap(_pending);
+    }
+    // Destruction releases waiters through broken_promise outside the lock.
+}
+
+void TC_Epoller::dispatchCallbacks()
+{
+    size_t count;
+    {
+        std::lock_guard<std::mutex> lock(_callbackMutex);
+        count = _pending.size();
+    }
+    while (count--)
+    {
+        std::shared_ptr<PendingCallback> task;
+        {
+            std::lock_guard<std::mutex> lock(_callbackMutex);
+            if (_pending.empty() || _terminate) return;
+            task = std::move(_pending.front());
+            _pending.pop_front();
+        }
+        (*task)();
+    }
+}
+
 void TC_Epoller::syncCallback(const std::function<void()>& func, int64_t millseconds)
 {
-	TC_Epoller::NotifyInfo syncNotify;
-	shared_ptr<std::mutex>	syncMutex = std::make_shared<std::mutex>();
-	shared_ptr<std::condition_variable>	syncCond = std::make_shared<std::condition_variable>();
-
-	syncNotify.init(this);
-
-    map<uint32_t, TC_Epoller::EpollInfo::EVENT_CALLBACK> callbacks;
-    callbacks[EPOLLOUT] = [&](const shared_ptr<TC_Epoller::EpollInfo> &data)
+    auto task = std::make_shared<PendingCallback>(func);
+    auto done = task->get_future();
+    std::weak_ptr<PendingCallback> pending = task;
+    if (!enqueueCallback(task)) return;
+    task.reset();
+    if (millseconds < 0)
+        done.wait();
+    else if (done.wait_for(std::chrono::milliseconds(millseconds)) == std::future_status::timeout)
     {
-        try
-        {
-            func();
-        }
-        catch (...)
-        {
-        }
-
-        std::unique_lock<std::mutex> lock(*syncMutex.get());
-        syncCond->notify_one();
-
-        return false;
-    };
-
-    std::unique_lock<std::mutex> lock(*syncMutex.get());
-
-    syncNotify.getEpollInfo()->registerCallback(callbacks, EPOLLOUT);
-
-    if (millseconds >= 0)
-    {
-        syncCond->wait_for(lock, std::chrono::milliseconds(millseconds));
-    }
-    else
-    {
-        syncCond->wait(lock);
+        // A running callback owns its captures and may complete after timeout.
+        auto cancelled = pending.lock();
+        std::lock_guard<std::mutex> lock(_callbackMutex);
+        _pending.remove(cancelled);
     }
 }
 
 void TC_Epoller::asyncCallback(const std::function<void()>& func)
 {
-    TC_Epoller::NotifyInfo *syncNotify = new TC_Epoller::NotifyInfo();
-    syncNotify->init(this);
-
-    syncNotify->getEpollInfo()->cookie(syncNotify, [](void *p)
-                                       {
-                                           TC_Epoller::NotifyInfo *ni = (TC_Epoller::NotifyInfo *)p;
-                                           delete ni;
-                                       });
-    
-    map<uint32_t, TC_Epoller::EpollInfo::EVENT_CALLBACK> callbacks;
-    callbacks[EPOLLOUT] = [=](const shared_ptr<TC_Epoller::EpollInfo> &data)
-    {
-		try { func(); } catch(...) {}
-
-		//释放到自己的owner, 这样才回保证EpollInfo被自动释放
-		syncNotify->getEpollInfo().reset();
-        return false;
-    };
-
-    syncNotify->getEpollInfo()->registerCallback(callbacks, EPOLLOUT);
+    enqueueCallback(std::make_shared<PendingCallback>(func));
 }
 
 void TC_Epoller::notify()
 {
+    // A callback can create the wakeup descriptor on a different thread.
+    std::lock_guard<std::mutex> lock(_callbackMutex);
 	if(_notify)
 	{
 		_notify->getEpollInfo()->mod(EPOLLOUT);
@@ -582,7 +598,9 @@ void TC_Epoller::done(uint64_t ms)
 
 	int num = wait(nextTimer);
 
-	list<shared_ptr<EpollInfo>> delEpollInfo;
+	// A callback may close another descriptor in this same batch.
+    // Pin all ready objects before invoking the first callback.
+    vector<shared_ptr<EpollInfo>> ready(num > 0 ? num : 0);
 
     //先处理epoll的网络事件
     for (int i = 0; i < num; ++i)
@@ -606,16 +624,15 @@ void TC_Epoller::done(uint64_t ms)
         }
         // assert(info->_epoller == this);
 
-        //返回成智能指针, 保证EpollInfo fireEvent的过程中, 不会被释放掉
-        shared_ptr<EpollInfo> data;
-        try
-        {
-            data = info->shared_from_this();
-        }
-        catch(const std::bad_weak_ptr&)
-        {
+        ready[i] = info->shared_from_this();
+    }
+
+    for (int i = 0; i < num && !_terminate; ++i)
+    {
+        const auto &data = ready[i];
+        if (!data || !data->valid())
             continue;
-        }
+        const epoll_event& ev = get(i);
 
         if(data->_callback)
         {
@@ -642,13 +659,12 @@ void TC_Epoller::done(uint64_t ms)
 
         if(!data->fireEvent(events))
 		{
-			delEpollInfo.push_back(data);
-
 			data->release();
 		}
 
     }
 
+    dispatchCallbacks();
 	std::for_each(_idleCallbacks.begin(), _idleCallbacks.end(), [](const std::function<void()> &f){
 		try {f();} catch(...){}
 	});

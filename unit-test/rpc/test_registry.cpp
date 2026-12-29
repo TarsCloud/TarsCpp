@@ -97,12 +97,12 @@ static void resetEndpoints(const string &object)
 }
 
 #define START_FRAMEWORK_SERVER_1_2 \
-resetEndpoints("TestApp.RpcServer.HelloObj"); \
 CDbHandle::cleanEndPoint(); \
 CDbHandle::addActiveEndPoint("TestApp.RpcServer.HelloObj", "127.0.0.1", 9990, 1); \
 CDbHandle::addActiveEndPoint("TestApp.RpcServer.HelloObj", "127.0.0.1", 9991, 1); \
 TarsMockUtil tarsMockUtil; \
 tarsMockUtil.startFramework(); \
+resetEndpoints("TestApp.RpcServer.HelloObj"); \
 RpcServer rpc1Server; \
 startServer(rpc1Server, RPC1_CONFIG()); \
 RpcServer rpc2Server; \
@@ -110,12 +110,12 @@ startServer(rpc2Server, RPC2_CONFIG());
 
 
 #define START_FRAMEWORK_HTTP_SERVER_1_2 \
-resetEndpoints("TestApp.RpcServer.HttpObj"); \
 CDbHandle::cleanEndPoint(); \
 CDbHandle::addActiveEndPoint("TestApp.RpcServer.HttpObj", "127.0.0.1", 8180, 1); \
 CDbHandle::addActiveEndPoint("TestApp.RpcServer.HttpObj", "127.0.0.1", 8181, 1); \
 TarsMockUtil tarsMockUtil; \
 tarsMockUtil.startFramework(); \
+resetEndpoints("TestApp.RpcServer.HttpObj"); \
 RpcServer rpc1Server; \
 startServer(rpc1Server, RPC1_CONFIG()); \
 RpcServer rpc2Server; \
@@ -289,7 +289,7 @@ TEST_F(HelloTest, registryRpcUpdateListInCoroutine1)
 	{
 		HELLO_CALL
 
-		CHECK_REGISTRY_UPDATE
+		EXPECT_NO_THROW(CHECK_REGISTRY_UPDATE);
 	});
 
 	STOP_FRAMEWORK_SERVER
@@ -306,7 +306,7 @@ TEST_F(HelloTest, registryRpcUpdateListInCoroutine2)
 
 	funcInCoroutine([&]()
 	{
-		CHECK_REGISTRY_UPDATE
+		EXPECT_NO_THROW(CHECK_REGISTRY_UPDATE);
 	});
 
 	STOP_FRAMEWORK_SERVER

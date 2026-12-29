@@ -16,11 +16,14 @@
 
 #pragma once
 
+#include <atomic>
 #include "util/tc_platform.h"
 #include "util/tc_socket.h"
 #include "util/tc_timer.h"
 #include "util/tc_logger.h"
 #include <cassert>
+#include <list>
+#include <future>
 #include <unordered_set>
 #include <unordered_map>
 #include <functional>
@@ -362,15 +365,15 @@ public:
 	void notify();
 
 	/**
-	 * 同步调用, 等待epoll的run线程中同步处理函数以后再回调!超级有用的函数!!!
-	 * 注意性能: 中间要分配句柄, 可能性能没那么高!
+	 * 同步调用。超时取消未开始的任务。已经开始的回调可能在返回后继续运行，需按值捕获或共享所有权。
+	 * 通过事件循环的共享通知句柄唤醒。
 	 * @param func
 	 */
 	void syncCallback(const std::function<void()> &func, int64_t millseconds = -1);
 
 	/**
 	 * 异步调用, func丢给epoll的run线程中处理函数
-	 * 注意性能: 中间要分配句柄, 可能性能没那么高!
+	 * 通过事件循环的共享通知句柄唤醒。
 	 * @param func
 	 */
 	void asyncCallback(const std::function<void()>& func);
@@ -473,7 +476,14 @@ protected:
 	/**
 	 * 是否退出循环
 	 */
-	bool    _terminate = false;
+	std::atomic<bool> _terminate{false};
+
+    using PendingCallback = std::packaged_task<void()>;
+    std::mutex _callbackMutex;
+    std::list<std::shared_ptr<PendingCallback>> _pending;
+    bool enqueueCallback(const std::shared_ptr<PendingCallback> &task);
+    void cancelCallbacks();
+    void dispatchCallbacks();
 
 	/**
 	 * 默认开启ET模式

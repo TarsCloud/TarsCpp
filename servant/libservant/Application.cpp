@@ -246,7 +246,8 @@ void Application::waitForShutdown()
         TC_Port::unregisterTerm(_termId);
     }
 
-	_epollServer = nullptr;
+    TC_ThreadLock::Lock lock(_masterSlaveLock);
+    _epollServer = nullptr;
 }
 
 void Application::waitForReady()
@@ -259,7 +260,12 @@ void Application::waitForReady()
 
 void Application::terminate()
 {
-    if (_epollServer && !_epollServer->isTerminate())
+    TC_EpollServerPtr server;
+    {
+        TC_ThreadLock::Lock lock(_masterSlaveLock);
+        server = _epollServer;
+    }
+    if (server && !server->isTerminate())
     {
         if(_masterSlaveCheckThread && _masterSlaveCheckThread->joinable())
         {
@@ -274,7 +280,7 @@ void Application::terminate()
 
         std::this_thread::sleep_for(std::chrono::milliseconds(100)); //稍微休息一下, 让当前处理包能够回复
 
-        _epollServer->terminate();
+        server->terminate();
 
         //结束application的通信器
         if(_applicationCommunicator && _applicationCommunicator.get() != _communicator.get())

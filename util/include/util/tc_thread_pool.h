@@ -1,5 +1,7 @@
 ﻿#pragma once
 
+#include "util/tc_steady_clock.h"
+#include <atomic>
 #include "util/tc_platform.h"
 #include "util/tc_thread.h"
 #include "util/tc_timeprovider.h"
@@ -208,7 +210,7 @@ public:
     template <class F, class... Args>
     auto exec(int64_t timeoutMs, F&& f, Args&&... args) -> std::future<decltype(f(args...))>
     {
-        int64_t expireTime =  (timeoutMs == 0 ? 0 : TNOWMS + timeoutMs);
+        int64_t expireTime =  (timeoutMs == 0 ? 0 : TC_SteadyClock::ms() + timeoutMs);
         //定义返回值类型
         using RetType = decltype(f(args...));
         auto task = std::make_shared<std::packaged_task<RetType()>>(std::bind(std::forward<F>(f), std::forward<Args>(args)...));
@@ -270,7 +272,7 @@ protected:
 
     size_t                    _threadNum;
 
-    bool                      _bTerminate;
+    std::atomic<bool> _bTerminate{true};
 
     std::atomic<int>          _atomic{ 0 };
 

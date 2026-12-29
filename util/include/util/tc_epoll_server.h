@@ -16,6 +16,8 @@
 
 #pragma once
 
+#include "util/tc_steady_clock.h"
+#include <atomic>
 #include <string>
 #include <memory>
 #include <map>
@@ -205,6 +207,7 @@ public:
                 return {_bufferSlice.data, _bufferSlice.size};
             return {_rbuffer.data(), _rbuffer.size()};
         }
+        inline int64_t queueElapsedMs() const { return TC_SteadyClock::ms() - _recvSteadyMs; }
         inline int64_t recvTimeStamp() const { return _recvTimeStamp/1000; }
         inline int64_t recvTimeStampUs() const { return _recvTimeStamp; }
         inline bool isOverload() const     { return _isOverload; }
@@ -253,6 +256,7 @@ public:
         bool _isOverload = false;     /**是否已过载 */
         bool _isClosed = false;       /**是否已关闭*/
         int _closeType;     /*如果是关闭消息包，则标识关闭类型,0:表示客户端主动关闭；1:服务端主动关闭;2:连接超时服务端主动关闭*/
+        int64_t _recvSteadyMs = TC_SteadyClock::ms();
         int64_t _recvTimeStamp;  /**接收到数据的时间,微秒*/
     };
 
@@ -1630,7 +1634,7 @@ public:
         /**
          * 上次心跳发送时间
          */
-        time_t         			_iHeartBeatTime;
+        std::atomic<time_t> _iHeartBeatTime{0};
 
         /**
          * 协议名称,缺省为"tars"
@@ -1661,7 +1665,7 @@ public:
         /**
          * 是否手工监听
          */
-        bool					_manualListen = false;
+        std::atomic<bool>   _manualListen{false};
 
         /**
         * ssl ctx

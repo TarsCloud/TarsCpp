@@ -15,6 +15,7 @@
  */
 #pragma once
 
+#include "util/tc_steady_clock.h"
 #include <map>
 #include <list>
 #include <vector>
@@ -99,6 +100,7 @@ public:
      * @return true  成功 false 失败
      */
     bool push(T& ptr, uint64_t timeout);
+    bool pushSteady(T& ptr, uint64_t timeout);
 
     /**
      * 提取满足条件的数据，保留其他数据及其超时时间。
@@ -177,6 +179,11 @@ template<typename T> bool TC_TimeoutQueueNoID<T>::pop(T & t)
 
 template<typename T> bool TC_TimeoutQueueNoID<T>::push(T& ptr, uint64_t timeout)
 {
+    return pushSteady(ptr, TC_SteadyClock::deadline(timeout, TNOWMS));
+}
+
+template<typename T> bool TC_TimeoutQueueNoID<T>::pushSteady(T& ptr, uint64_t timeout)
+{
     PtrInfo pi;
     pi.ptr = ptr;
 
@@ -209,7 +216,7 @@ void TC_TimeoutQueueNoID<T>::extractIf(Predicate predicate, vector<T> &result)
 
 template<typename T> void TC_TimeoutQueueNoID<T>::timeout()
 {
-    uint64_t iNow = TNOWMS;
+    uint64_t iNow = TC_SteadyClock::ms();
     while(true)
     {
         typename time_type::iterator it = _time.begin();
@@ -230,7 +237,7 @@ template<typename T> bool TC_TimeoutQueueNoID<T>::timeout(T & t)
     }
 
     typename time_type::iterator it = _time.begin();
-    if(it->first > TNOWMS)
+    if(it->first > TC_SteadyClock::ms())
     {
         return false;
     }

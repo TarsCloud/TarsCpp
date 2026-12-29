@@ -1,4 +1,5 @@
-﻿#include "util/tc_transceiver.h"
+﻿#include "util/tc_steady_clock.h"
+#include "util/tc_transceiver.h"
 #include "util/tc_logger.h"
 #if TARS_SSL
 #include "util/tc_openssl.h"
@@ -386,9 +387,9 @@ void TC_Transceiver::connect()
 		_epollInfo = _epoller->createEpollInfo(_fd);
 
 #if TARGET_PLATFORM_WINDOWS
-		const int64_t now = TNOWMS;
+		const int64_t now = TC_SteadyClock::ms();
 		const int64_t deadline = now + _connTimeout;
-		_connTimerId = _epoller->postAtTime(std::min<int64_t>(now + 10, deadline),
+		_connTimerId = _epoller->postDelayed(std::min<int64_t>(10, deadline - now),
 			std::bind(&TC_Transceiver::checkConnectError, this, deadline, 10));
 #else
 		_connTimerId = _epoller->postDelayed(_connTimeout, std::bind(&TC_Transceiver::checkConnectTimeout, this));
@@ -449,14 +450,14 @@ void TC_Transceiver::checkConnectError(int64_t deadline, int delay)
 		}
 	}
 
-	const int64_t now = TNOWMS;
+	const int64_t now = TC_SteadyClock::ms();
 	if (now >= deadline)
 	{
 		checkConnectTimeout();
 		return;
 	}
 	delay = std::min<int>(delay * 2, 500);
-	_connTimerId = _epoller->postAtTime(std::min<int64_t>(now + delay, deadline),
+	_connTimerId = _epoller->postDelayed(std::min<int64_t>(delay, deadline - now),
 		std::bind(&TC_Transceiver::checkConnectError, this, deadline, delay));
 }
 #endif
