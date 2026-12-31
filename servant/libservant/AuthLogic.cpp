@@ -18,6 +18,7 @@
 #include "util/tc_des.h"
 #include "util/tc_sha.h"
 #include "util/tc_md5.h"
+#include "util/tc_uuid_generator.h"
 #include "servant/Application.h"
 #include "servant/AuthLogic.h"
 #include <iostream>
@@ -27,12 +28,58 @@
 namespace tars
 {
 
+namespace
+{
+
+const int AUTH_TIME_RANGE = 60 * 60;
+const char AUTH_METHOD_PREFIX[] = "sha1:";
+const size_t AUTH_NONCE_LENGTH = 32;
+
+bool isAuthMethodSupported(const string &method)
+{
+    if (method.size() != sizeof(AUTH_METHOD_PREFIX) - 1 + AUTH_NONCE_LENGTH ||
+        method.compare(0, sizeof(AUTH_METHOD_PREFIX) - 1, AUTH_METHOD_PREFIX) != 0)
+    {
+        return false;
+    }
+
+    for (size_t i = sizeof(AUTH_METHOD_PREFIX) - 1; i < method.size(); ++i)
+    {
+        if (!((method[i] >= '0' && method[i] <= '9') ||
+              (method[i] >= 'a' && method[i] <= 'f')))
+        {
+            return false;
+        }
+    }
+
+    return true;
+}
+
+void appendAuthField(string &material, const string &field)
+{
+    material += TC_Common::tostr(field.size());
+    material += ':';
+    material += field;
+}
+
+string createTmpKey(const string &secret2, const BasicAuthPackage &pkg)
+{
+    string material = secret2;
+    appendAuthField(material, pkg.sObjName);
+    appendAuthField(material, pkg.sAccessKey);
+    appendAuthField(material, string(reinterpret_cast<const char *>(&pkg.iTime), sizeof(pkg.iTime)));
+    appendAuthField(material, pkg.sHashMethod);
+    return TC_MD5::md5str(material);
+}
+
+} // namespace
+
 
 AUTH_STATE processAuthReqHelper(const BasicAuthPackage& pkg, const BasicAuthInfo& info)
 {
     // 明文:objName, accessKey, time, hashMethod
     // 密文:use TmpKey to enc secret1;
-    // and tmpKey = sha1(secret2 | timestamp);
+    // and tmpKey binds secret2, objName, accessKey, timestamp and the per-request nonce.
     if (pkg.sObjName != info.sObjName)
         return AUTH_WRONG_OBJ;
 
@@ -40,15 +87,14 @@ AUTH_STATE processAuthReqHelper(const BasicAuthPackage& pkg, const BasicAuthInfo
         return AUTH_WRONG_AK;
 
     time_t now = TNOW;
-    const int range = 60 * 60;
-    if (!(pkg.iTime > (now - range) && pkg.iTime < (now + range)))
+    if (!(pkg.iTime > (now - AUTH_TIME_RANGE) && pkg.iTime < (now + AUTH_TIME_RANGE)))
         return AUTH_WRONG_TIME;
 
-    if (pkg.sHashMethod != "sha1")
+    if (!isAuthMethodSupported(pkg.sHashMethod))
         return AUTH_NOT_SUPPORT_ENC;
 
     // 用secret1 = sha1(password); secret2 = sha1(secret1);
-    // 1.client create TmpKey use timestamp and secret2;
+    // 1.client create TmpKey use the request identity fields and secret2;
     // 2.client use TmpKey to enc secret1;
     // 3.server use TmpKey same as client, to dec secret1;
     // 4.server got secret1, then sha1(secret1), to compare secret2;
@@ -60,14 +106,7 @@ AUTH_STATE processAuthReqHelper(const BasicAuthPackage& pkg, const BasicAuthInfo
     {
         string hash1 = TC_SHA::sha1str(info.sHashSecretKey2.data(), info.sHashSecretKey2.size());
         hash2 = TC_SHA::sha1str(hash1.data(), hash1.size());
-        string tmp = hash2;
-        const char* pt = (const char* )&pkg.iTime;
-        for (size_t i = 0; i < sizeof pkg.iTime; ++ i)
-        {
-            tmp[i] |= pt[i];
-        }
-
-        tmpKey = TC_MD5::md5str(tmp);
+        tmpKey = createTmpKey(hash2, pkg);
     }
 
     string secret1;
@@ -122,7 +161,15 @@ AUTH_STATE defaultProcessAuthReq(const char* request, size_t len, TC_EpollServer
 	if (info.sHashSecretKey2.empty())
 		return AUTH_WRONG_AK;
 
-	return processAuthReqHelper(pkg, info);
+	AUTH_STATE state = processAuthReqHelper(pkg, info);
+	if (state != AUTH_SUCC)
+		return state;
+
+	if (!adapter->checkAndRememberAuthNonce(pkg.sHashMethod,
+		static_cast<time_t>(pkg.iTime) + AUTH_TIME_RANGE))
+		return AUTH_ERROR;
+
+	return AUTH_SUCC;
 }
 
 AUTH_STATE defaultProcessAuthReq(const string& request, TC_EpollServer::BindAdapterPtr& adapter, const string& expectObj)
@@ -139,22 +186,16 @@ vector<char> defaultCreateAuthReq(const BasicAuthInfo& info /*, const string& ha
     pkg.sObjName = info.sObjName;
     pkg.sAccessKey = info.sAccessKey;
     pkg.iTime = TNOW;
+	pkg.sHashMethod = string(AUTH_METHOD_PREFIX) + TC_UUIDGenerator::getInstance()->genID();
+	if (!isAuthMethodSupported(pkg.sHashMethod))
+		throw TC_Exception("failed to create authentication nonce");
 
 	string secret1 = TC_SHA::sha1str(info.sSecretKey.data(), info.sSecretKey.size());
 	string secret2 = TC_SHA::sha1str(secret1.data(), secret1.size());
 
 	// create tmpKey
 	string tmpKey;
-	{
-		string tmp = secret2;
-		const char* pt = (const char* )&pkg.iTime;
-		for (size_t i = 0; i < sizeof pkg.iTime; ++ i)
-		{
-			tmp[i] |= pt[i];
-		}
-		// 保证key是16字节
-		tmpKey = TC_MD5::md5str(tmp);
-	}
+	tmpKey = createTmpKey(secret2, pkg);
 
 	pkg.sSignature = TC_Des::encrypt3(tmpKey.data(), secret1.data(), secret1.size());
 

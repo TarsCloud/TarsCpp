@@ -128,6 +128,29 @@ TEST_F(JsonTest, jsonStruct)
     ASSERT_TRUE(jValue == jMap2);
 }
 
+TEST_F(JsonTest, fixedArrayElementCapacity)
+{
+	Int32 exactValues[4] = {0, 0, 0, 0};
+	UInt32 exactLen = 0;
+	JsonValuePtr exactArray = TC_Json::getValue(R"([1,2,3,4])");
+	EXPECT_NO_THROW(tars::JsonInput::readJson(exactValues, 4, exactLen, exactArray, false));
+	ASSERT_EQ(4u, exactLen);
+	for (size_t i = 0; i < exactLen; ++i)
+	{
+		EXPECT_EQ(static_cast<Int32>(i + 1), exactValues[i]);
+	}
+
+	Int32 directValues[4] = {42, 42, 42, 42};
+	UInt32 directLen = 0;
+	JsonValuePtr oversizedArray = TC_Json::getValue(R"([1,2,3,4,5])");
+	EXPECT_THROW(tars::JsonInput::readJson(directValues, 4, directLen, oversizedArray, false), TC_Json_Exception);
+	EXPECT_EQ(0u, directLen);
+	for (Int32 value : directValues)
+	{
+		EXPECT_EQ(42, value);
+	}
+}
+
 
 TEST_F(JsonTest, jsonMap)
 {

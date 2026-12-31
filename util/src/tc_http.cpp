@@ -1147,7 +1147,25 @@ size_t TC_HttpResponse::parseResponseHeaderString(const char *beginIt, const cha
 
 	_headComplete = true;
 
-	return parseHeaderString(beginIt, headerIt, _headers);
+	const size_t contentLength = parseHeaderString(beginIt, headerIt, _headers);
+
+	bool hasTransferEncoding = false;
+	bool hasContentLength = false;
+	for (const auto &header : _headers)
+	{
+		const string name = TC_Common::trim(header.first, " \t");
+		hasTransferEncoding = hasTransferEncoding || TC_Port::strcasecmp(name.c_str(), "Transfer-Encoding") == 0;
+		hasContentLength = hasContentLength || TC_Port::strcasecmp(name.c_str(), "Content-Length") == 0;
+	}
+
+	if (hasTransferEncoding && hasContentLength)
+	{
+		throw TC_HttpResponse_Exception("[TC_HttpResponse_Exception::parseResponeHeader] response contains both Transfer-Encoding and Content-Length");
+	}
+
+	_bIsChunked = hasTransferEncoding && checkHeader("Transfer-Encoding", "chunked");
+
+	return contentLength;
 }
 
 bool TC_HttpResponse::incrementDecode(TC_NetWorkBuffer &buff)
@@ -1204,13 +1222,8 @@ bool TC_HttpResponse::incrementDecode(TC_NetWorkBuffer::Buffer &data)
 			return true;
 		}
 
-		if(_iTmpContentLength > 0)
-		{
-			data.expansion(_headLength + _iTmpContentLength);
-		}
-
+		// Content-Length is untrusted; grow only as response bytes are received.
 		//是否是chunk编码
-		_bIsChunked = checkHeader("Transfer-Encoding", "chunked");
 		if(_bIsChunked) {
 			//删除头部里面
 			eraseHeader("Transfer-Encoding");
@@ -1359,7 +1372,6 @@ bool TC_HttpResponse::decode(const char *sBuffer, size_t iLength)
 	}
 
 	//是否是chunk编码
-	_bIsChunked = checkHeader("Transfer-Encoding", "chunked");
 	if(_bIsChunked) {
 		//删除头部里面
 		eraseHeader("Transfer-Encoding");

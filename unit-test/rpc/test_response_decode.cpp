@@ -477,6 +477,40 @@ TEST(ResponseDecode, MapDecodingKeepsFirstDuplicateKey)
 	EXPECT_EQ(42, next);
 }
 
+TEST(ResponseDecode, FixedArrayRejectsOversizedListBeforeWriting)
+{
+	TarsOutputStream<BufferWriter> out;
+	const Int32 encoded[] = {1, 2, 3, 4, 5};
+	out.write(encoded, UInt32(5), uint8_t(0));
+	TarsInputStream<BufferReader> in;
+	in.setBuffer(out.getBuffer(), out.getLength());
+	Int32 decoded[] = {-1, -1, -1, -1};
+	UInt32 decodedLength = 0;
+	EXPECT_THROW(in.read(decoded, 4, decodedLength, 0), TarsDecodeInvalidValue);
+	EXPECT_EQ(0u, decodedLength);
+	for (Int32 value : decoded)
+		EXPECT_EQ(-1, value);
+}
+
+TEST(ResponseDecode, FixedArrayAcceptsCapacitySizedList)
+{
+	TarsOutputStream<BufferWriter> out;
+	const Int32 encoded[] = {1, 2, 3, 4};
+	out.write(encoded, UInt32(4), uint8_t(0));
+	out.write(Int32(42), 1);
+	TarsInputStream<BufferReader> in;
+	in.setBuffer(out.getBuffer(), out.getLength());
+	Int32 decoded[] = {0, 0, 0, 0};
+	UInt32 decodedLength = 0;
+	in.read(decoded, 4, decodedLength, 0);
+	EXPECT_EQ(4u, decodedLength);
+	for (size_t i = 0; i < 4; ++i)
+		EXPECT_EQ(encoded[i], decoded[i]);
+	Int32 next = 0;
+	in.read(next, 1);
+	EXPECT_EQ(42, next);
+}
+
 // Simulate a custom reader that hides the vector overload.
 struct RawReader : BufferReader
 {
